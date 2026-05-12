@@ -62,23 +62,88 @@ function wrapEmailHtml(title: string, bodyHtml: string) {
 }
 
 /**
+ * Sends emails in chunks of `chunkSize` with a delay between chunks.
+ * Prevents Gmail SMTP rate limiting when sending to many users.
+ */
+async function sendEmailsInChunks(
+  appPassword: string,
+  emails: Array<{ to: string; subject: string; html: string }>,
+  chunkSize = 50,
+  delayMs = 2000
+): Promise<void> {
+  for (let i = 0; i < emails.length; i += chunkSize) {
+    const chunk = emails.slice(i, i + chunkSize);
+    await Promise.all(
+      chunk.map(({ to, subject, html }) =>
+        sendEmail(appPassword, to, subject, html).catch(err =>
+          console.error(`Failed email to ${to}:`, err.message)
+        )
+      )
+    );
+    if (i + chunkSize < emails.length) {
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
+/**
+ * Core job processing logic — used by both processFinalizationJob and retryFailedJobs.
+ * Writes to sent_reports (which triggers onMonthFinalized → emails).
+ */
+async function runFinalizationJob(
+  job: admin.firestore.DocumentData,
+  jobRef: admin.firestore.DocumentReference
+): Promise<void> {
+  await jobRef.update({ status: 'processing' });
+  try {
+    await db.collection('sent_reports').doc(`${job.userId}_${job.month}`).set({
+      userId: job.userId,
+      month: job.month,
+      totals: job.totals,
+      overseerEmail: job.overseerEmail,
+      userEmail: job.userEmail,
+      status: 'sent',
+      sentAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    await jobRef.update({ status: 'done', processedAt: admin.firestore.FieldValue.serverTimestamp() });
+    console.log(`✅ Job ${jobRef.id} done.`);
+  } catch (err: any) {
+    console.error(`❌ Job ${jobRef.id} failed:`, err.message);
+    await jobRef.update({
+      status: 'failed',
+      errorMessage: err.message,
+      processedAt: admin.firestore.FieldValue.serverTimestamp(),
+      retryCount: (job.retryCount || 0) + 1,
+    });
+  }
+}
+
+/**
  * Scheduled: Send service reminders 1 hour before start time. Runs every hour.
+ * Interprets time in the user's primary timezone (Africa/Lagos) to match local service start times.
  */
 export const serviceReminders = onSchedule(
-  { schedule: '0 * * * *', secrets: [gmailAppPassword] },
+  { schedule: '0 * * * *', timeZone: 'Africa/Lagos', secrets: [gmailAppPassword] },
   async () => {
     const now = new Date();
-    const currentDay = now.toLocaleString('en-US', { weekday: 'long' });
-    const targetHour = (now.getHours() + 1) % 24;
+    // Derive weekday and hour directly in West Africa Time (Lagos)
+    const currentDay = new Intl.DateTimeFormat('en-US', { timeZone: 'Africa/Lagos', weekday: 'long' }).format(now);
+    const currentHourStr = new Intl.DateTimeFormat('en-US', { timeZone: 'Africa/Lagos', hour: 'numeric', hourCycle: 'h23' }).format(now);
+    const currentHour = parseInt(currentHourStr, 10);
+    
+    // Target hour is 1 hour from now
+    const targetHour = (currentHour + 1) % 24;
     const targetHourStr = targetHour.toString().padStart(2, '0');
 
-    const usersSnap = await db.collection('users').get();
+    console.log(`Checking serviceReminders for day=${currentDay}, targetHour=${targetHourStr} (current local hour=${currentHour})`);
 
+    const usersSnap = await db.collection('users').get();
     const tasks: Promise<any>[] = [];
     const pass = gmailAppPassword.value();
 
     for (const docSnap of usersSnap.docs) {
       const user = docSnap.data();
+      const userId = docSnap.id;
       if (!user.notificationsEnabled && !user.emailRemindersEnabled) continue;
 
       const schedule: { day: string; startTime: string }[] = user.congregationSchedule || [];
@@ -87,12 +152,23 @@ export const serviceReminders = onSchedule(
       );
       if (!todayService) continue;
 
-      if (user.emailRemindersEnabled && user.email) {
-        tasks.push(sendEmail(pass, user.email,
-          '⏰ Service Reminder: 1 Hour to Go!',
-          wrapEmailHtml('Service Reminder', `<p style="font-size: 16px; line-height: 1.6;">Hi <strong>${user.name}</strong>,</p><p style="font-size: 16px; line-height: 1.6;">Your field service starts at <strong style="color: #7c3aed;">${todayService.startTime}</strong> today. Have a great day in the ministry!</p>`)
-        ));
+      // Fallback email resolution if not in doc
+      let userEmail = user.email || '';
+      if (!userEmail) {
+        try {
+          const authUser = await admin.auth().getUser(userId);
+          userEmail = authUser.email || '';
+        } catch { /* ignore */ }
       }
+
+      if (user.emailRemindersEnabled && userEmail) {
+        console.log(`Sending email reminder to ${userEmail} for service at ${todayService.startTime}`);
+        tasks.push(sendEmail(pass, userEmail,
+          '⏰ Service Reminder: 1 Hour to Go!',
+          wrapEmailHtml('Service Reminder', `<p style="font-size: 16px; line-height: 1.6;">Hi <strong>${user.name || 'Publisher'}</strong>,</p><p style="font-size: 16px; line-height: 1.6;">Your field service starts at <strong style="color: #7c3aed;">${todayService.startTime}</strong> today. Have a great day in the ministry!</p>`)
+        ).catch(e => console.error(`Email reminder error for ${userEmail}:`, e)));
+      }
+
       if (user.notificationsEnabled && user.fcmToken) {
         tasks.push(admin.messaging().send({
           notification: { title: '⏰ Service Reminder', body: `Field service starts in 1 hour at ${todayService.startTime}.` },
@@ -102,6 +178,7 @@ export const serviceReminders = onSchedule(
     }
 
     await Promise.all(tasks);
+    console.log('serviceReminders execution completed.');
   }
 );
 
@@ -293,7 +370,7 @@ export const onUserCreate = onDocumentCreated(
 );
 
 /**
- * Triggered: Send confirmation when user enables notifications.
+ * Triggered: Send confirmation when user enables notifications or updates their schedule.
  */
 export const onUserUpdate = onDocumentUpdated(
   { document: 'users/{userId}', secrets: [gmailAppPassword] },
@@ -317,13 +394,34 @@ export const onUserUpdate = onDocumentUpdated(
       }
     }
 
-    // Email Reminders
-    if (!before.emailRemindersEnabled && after.emailRemindersEnabled) {
+    // Email Reminders setup or schedule update
+    const remindersJustEnabled = !before.emailRemindersEnabled && after.emailRemindersEnabled;
+    const scheduleChanged = JSON.stringify(before.congregationSchedule || []) !== JSON.stringify(after.congregationSchedule || []);
+
+    if (after.emailRemindersEnabled && (remindersJustEnabled || scheduleChanged)) {
       if (email) {
+        const scheduleList = (after.congregationSchedule || []).map((s: any) => 
+          `<li style="margin-bottom: 4px;"><strong>${s.day}:</strong> ${s.startTime}</li>`
+        ).join('');
+
+        const scheduleHtml = scheduleList 
+          ? `<p style="font-size: 16px; line-height: 1.6; margin-top: 20px;"><strong>Your active service schedule:</strong></p><ul style="font-size: 16px; line-height: 1.6; color: #374151; background: #f3f4f6; padding: 16px 16px 16px 36px; border-radius: 8px;">${scheduleList}</ul>`
+          : `<p style="font-size: 16px; line-height: 1.6; color: #d97706; background: #fef3c7; padding: 12px; border-radius: 8px;">⚠️ You have enabled reminders, but haven't configured any service days/times yet. Please set your schedule in Settings.</p>`;
+
         tasks.push(sendEmail(pass, email,
-          '✅ Email Reminders Activated!',
-          wrapEmailHtml('Settings Updated', `<p style="font-size: 16px; line-height: 1.6;">Hi <strong>${after.name || 'Publisher'}</strong>,</p><p style="font-size: 16px; line-height: 1.6;">You have successfully enabled email reminders for field service. You will receive an email 1 hour before your scheduled service time.</p>`)
-        ));
+          '✅ Field Service Reminders Confirmed',
+          wrapEmailHtml('Reminders Active', `
+            <h2 style="color: #7c3aed; margin-top: 0;">Reminders Configured Successfully!</h2>
+            <p style="font-size: 16px; line-height: 1.6;">Hi <strong>${after.name || 'Publisher'}</strong>,</p>
+            <p style="font-size: 16px; line-height: 1.6;">Your automated email reminders for field service are active. You will receive an alert exactly 1 hour before your scheduled start time.</p>
+            ${scheduleHtml}
+            <div style="margin-top: 28px; padding: 12px; border-top: 1px solid #e5e7eb; text-align: center;">
+              <p style="font-size: 12px; color: #6b7280; margin: 0;">You can update your times or disable these alerts anytime in your MyReport settings.</p>
+            </div>
+          `)
+        ).then(() => console.log(`✅ Setup confirmation email sent to ${email}`)).catch(e => console.error(`❌ Setup email error:`, e)));
+      } else {
+        console.warn(`Cannot send reminder setup email to userId=${userId} because email resolved to empty.`);
       }
     }
 
@@ -333,117 +431,184 @@ export const onUserUpdate = onDocumentUpdated(
   }
 );
 /**
- * Scheduled: Automatically finalize the previous month for all users on the 1st of each month.
- * Reports are finalized and sent exactly at the end of the month.
+ * Scheduled: DISPATCHER — writes one job doc per eligible user into finalization_queue.
+ * Uses 3 global queries instead of 3N per-user queries. Commits in Firestore batches.
+ * Runs at midnight (Lagos) on the 1st of each month.
  */
 export const autoFinalizeMonthlyReports = onSchedule(
-  { schedule: '0 0 1 * *' }, // Run at midnight on the 1st of every month
+  { schedule: '0 0 1 * *', timeZone: 'Africa/Lagos', timeoutSeconds: 540, memory: '512MiB' },
   async () => {
     const now = new Date();
-    // Get the month before the current one
     const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
     const prevMonthStr = prevMonthDate.toISOString().slice(0, 7);
-    
-    console.log(`Starting automated grace-period finalization for: ${prevMonthStr}`);
-    
-    const usersSnap = await db.collection('users').get();
-    const tasks: Promise<any>[] = [];
+    const nextMonthDate = new Date(prevMonthDate.getFullYear(), prevMonthDate.getMonth() + 1, 1);
+    const endDate = nextMonthDate.toISOString().slice(0, 10);
+    const startDate = `${prevMonthStr}-01`;
 
-    for (const userDoc of usersSnap.docs) {
-      const userData = userDoc.data();
-      const userId = userDoc.id;
+    console.log(`[autoFinalize] Dispatching jobs for: ${prevMonthStr}`);
 
+    // 3 global queries — no per-user loops with awaits
+    const [usersSnap, sentSnap, queuedSnap, allReportsSnap] = await Promise.all([
+      db.collection('users').get(),
+      db.collection('sent_reports').where('month', '==', prevMonthStr).get(),
+      db.collection('finalization_queue').where('month', '==', prevMonthStr).get(),
+      db.collection('reports').where('date', '>=', startDate).where('date', '<', endDate).get(),
+    ]);
+
+    const alreadySent = new Set(sentSnap.docs.map(d => d.data().userId as string));
+    const alreadyQueued = new Set(queuedSnap.docs.map(d => d.data().userId as string));
+
+    // Group all reports by userId in memory
+    const reportsByUser = new Map<string, admin.firestore.DocumentData[]>();
+    for (const doc of allReportsSnap.docs) {
+      const d = doc.data();
+      if (!reportsByUser.has(d.userId)) reportsByUser.set(d.userId, []);
+      reportsByUser.get(d.userId)!.push(d);
+    }
+
+    // Resolve emails for users missing them (parallelized, not sequential)
+    const emailResolutions = await Promise.all(
+      usersSnap.docs.map(async (userDoc) => {
+        const u = userDoc.data();
+        let email = u.email || '';
+        if (!email) {
+          try { email = (await admin.auth().getUser(userDoc.id)).email || ''; } catch { /* ignore */ }
+        }
+        return { id: userDoc.id, data: u, email };
+      })
+    );
+
+    // Write queue docs in Firestore batches of 500
+    let batch = db.batch();
+    let batchCount = 0;
+    let jobCount = 0;
+
+    for (const { id: userId, data: userData, email: resolvedEmail } of emailResolutions) {
       if (!userData.overseerEmail) continue;
+      if (alreadySent.has(userId) || alreadyQueued.has(userId)) continue;
+      const userReports = reportsByUser.get(userId) || [];
+      if (userReports.length === 0) continue;
 
-      // Check if report already exists
-      const sentSnap = await db.collection('sent_reports')
-        .where('userId', '==', userId)
-        .where('month', '==', prevMonthStr)
-        .limit(1)
-        .get();
-
-      if (!sentSnap.empty) continue;
-
-      // Fetch daily reports
-      const reportsSnap = await db.collection('reports')
-        .where('userId', '==', userId)
-        .get();
-
-      const filteredReports = reportsSnap.docs
-        .map(d => d.data())
-        .filter(r => r.date.startsWith(prevMonthStr));
-
-      // Only auto-finalize if they have at least one report logged
-      if (filteredReports.length === 0) continue;
-
-      const totals = filteredReports.reduce((acc: any, curr: any) => ({
+      const totals = userReports.reduce((acc: any, curr: any) => ({
         hours: acc.hours + (curr.hours || 0),
         returnVisits: acc.returnVisits + (curr.returnVisits || 0),
         bibleStudies: Math.max(acc.bibleStudies, curr.bibleStudies || 0),
         publications: acc.publications + (curr.publications || 0),
         attendance: acc.attendance || curr.attendance || false,
-        attendanceCount: acc.attendanceCount + (curr.attendanceCount || (curr.attendance ? 1 : 0))
+        attendanceCount: acc.attendanceCount + (curr.attendanceCount || (curr.attendance ? 1 : 0)),
       }), { hours: 0, returnVisits: 0, bibleStudies: 0, publications: 0, attendance: false, attendanceCount: 0 });
 
-      // Resolve user email for the trigger function
-      let resolvedUserEmail = userData.email || '';
-      if (!resolvedUserEmail) {
-        try {
-          const authUser = await admin.auth().getUser(userId);
-          resolvedUserEmail = authUser.email || '';
-        } catch { /* ignore */ }
-      }
-
-      tasks.push(db.collection('sent_reports').doc(`${userId}_${prevMonthStr}`).set({
+      const jobRef = db.collection('finalization_queue').doc(`${userId}_${prevMonthStr}`);
+      batch.set(jobRef, {
         userId,
         month: prevMonthStr,
         totals,
         overseerEmail: userData.overseerEmail,
-        userEmail: resolvedUserEmail,
-        status: 'sent',
-        sentAt: admin.firestore.FieldValue.serverTimestamp()
-      }));
+        userEmail: resolvedEmail,
+        status: 'pending',
+        retryCount: 0,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+
+      batchCount++;
+      jobCount++;
+      if (batchCount === 500) {
+        await batch.commit();
+        batch = db.batch();
+        batchCount = 0;
+        console.log(`[autoFinalize] Committed batch — total queued: ${jobCount}`);
+      }
     }
 
-    await Promise.all(tasks);
+    if (batchCount > 0) await batch.commit();
+    console.log(`[autoFinalize] Done. Total jobs dispatched: ${jobCount}`);
   }
 );
 
 /**
- * Scheduled: Inform users about the 10-day grace window 10 days before the month ends (around the 20th).
+ * Event-driven WORKER — fires once per finalization_queue document creation.
+ * Each user's job runs in its own isolated function invocation.
+ * Writes to sent_reports which triggers onMonthFinalized (emails to overseer + user).
+ */
+export const processFinalizationJob = onDocumentWritten(
+  { document: 'finalization_queue/{jobId}', secrets: [gmailAppPassword] },
+  async (event) => {
+    const after = event.data?.after.data();
+    if (!after || after.status !== 'pending') return;
+    await runFinalizationJob(after, event.data!.after.ref);
+  }
+);
+
+/**
+ * Scheduled RETRY WATCHER — runs at 6am (Lagos) on the 2nd of each month.
+ * Finds all failed jobs from the previous month's finalization and resets them to 'pending'
+ * which re-triggers processFinalizationJob automatically (up to 3 retries max).
+ */
+export const retryFailedJobs = onSchedule(
+  { schedule: '0 6 2 * *', timeZone: 'Africa/Lagos' },
+  async () => {
+    const now = new Date();
+    const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const prevMonthStr = prevMonthDate.toISOString().slice(0, 7);
+
+    const failedSnap = await db.collection('finalization_queue')
+      .where('month', '==', prevMonthStr)
+      .where('status', '==', 'failed')
+      .get();
+
+    if (failedSnap.empty) {
+      console.log(`[retryFailedJobs] No failed jobs for ${prevMonthStr}.`);
+      return;
+    }
+
+    // Only retry jobs that haven't exceeded 3 attempts
+    const retryable = failedSnap.docs.filter(d => (d.data().retryCount || 0) < 3);
+    console.log(`[retryFailedJobs] Retrying ${retryable.length} jobs for ${prevMonthStr}.`);
+
+    const batch = db.batch();
+    for (const doc of retryable) {
+      // Reset to pending — onDocumentWritten trigger fires again
+      batch.update(doc.ref, { status: 'pending', errorMessage: null });
+    }
+    await batch.commit();
+  }
+);
+
+/**
+ * Scheduled: Inform users about the 10-day grace window (around the 20th).
+ * Uses chunked email dispatch to avoid Gmail SMTP rate limits at scale.
  */
 export const graceWindowReminders = onSchedule(
-  { schedule: '0 0 20 * *', secrets: [gmailAppPassword] }, // Runs on the 20th of every month
+  { schedule: '0 0 20 * *', timeZone: 'Africa/Lagos', secrets: [gmailAppPassword], timeoutSeconds: 540 },
   async () => {
     const usersSnap = await db.collection('users').get();
-    const tasks: Promise<any>[] = [];
     const pass = gmailAppPassword.value();
+
+    const emails: { to: string; subject: string; html: string }[] = [];
 
     for (const docSnap of usersSnap.docs) {
       const user = docSnap.data();
-      const email = user.email;
-
-      if (!email) continue;
-
-      tasks.push(sendEmail(pass, email,
-        '📅 Month Ending Soon: 10-Day Grace Window Info',
-        wrapEmailHtml('Ministry Reminder', `
+      if (!user.email) continue;
+      emails.push({
+        to: user.email,
+        subject: '📅 Month Ending Soon: 10-Day Grace Window Info',
+        html: wrapEmailHtml('Ministry Reminder', `
           <h2 style="color: #4f46e5; margin-top: 0;">Month Finishing Soon!</h2>
           <p style="font-size: 16px; line-height: 1.6;">Hi <strong>${user.name || 'Publisher'}</strong>,</p>
-          <p style="font-size: 16px; line-height: 1.6;">The current month is coming to an end in about 10 days. We wanted to remind you of how the reporting works:</p>
+          <p style="font-size: 16px; line-height: 1.6;">The current month is coming to an end in about 10 days. Here is how reporting works:</p>
           <ul style="font-size: 16px; line-height: 1.6; color: #374151;">
-            <li><strong>10 Days Left:</strong> You have 10 days remaining to log your daily activity for this month.</li>
-            <li><strong>Automated Send:</strong> On the 1st of next month, your report will be automatically finalized and sent to your overseer.</li>
-            <li><strong>No Edits After Sending:</strong> Once sent, you will not be able to add or edit reports for this month.</li>
+            <li><strong>10 Days Left:</strong> You have 10 days remaining to log your daily activity.</li>
+            <li><strong>Automated Send:</strong> On the 1st of next month your report is finalized and sent to your overseer.</li>
+            <li><strong>No Edits After Sending:</strong> Once sent, the month is locked.</li>
           </ul>
           <div style="margin-top: 30px; text-align: center;">
             <a href="https://my-report-ap.web.app/new-report" style="background-color: #4f46e5; color: white; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600;">Log Activity Now</a>
           </div>
-        `)
-      ));
+        `),
+      });
     }
 
-    await Promise.all(tasks);
-    console.log('Grace window reminders sent to all users.');
+    await sendEmailsInChunks(pass, emails);
+    console.log(`[graceWindowReminders] Sent ${emails.length} reminders in chunks.`);
   }
 );
