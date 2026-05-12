@@ -50,7 +50,7 @@ export default function StudentsPage() {
   return (
     <LayoutWrapper>
       <div style={{ maxWidth: '1000px', margin: '0 auto' }}>
-        <header style={{ marginBottom: '40px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <header style={{ marginBottom: '40px', display: 'flex', flexWrap: 'wrap', gap: '16px', justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
             <h2 style={{ fontSize: '1.75rem' }}>Bible Students</h2>
             <p style={{ color: 'var(--text-muted)' }}>Manage your list of Bible studies and their contact details.</p>
@@ -83,7 +83,7 @@ export default function StudentsPage() {
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px', marginBottom: '24px' }}>
+              <div className="grid-responsive-2-1" style={{ gap: '12px', marginBottom: '24px' }}>
                 <div className="form-group">
                   <label>Phone Number</label>
                   <input 

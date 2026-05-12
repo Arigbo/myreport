@@ -89,7 +89,7 @@ export default function StudentDetailsPage() {
                  <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px', textTransform: 'uppercase', letterSpacing: '1px' }}>Contact Number</p>
               </div>
               
-              <div style={{ display: 'grid', gridTemplateColumns: student.isWhatsApp ? '1fr 1fr' : '1fr', gap: '16px' }}>
+              <div className={student.isWhatsApp ? "grid-responsive-1-1" : ""} style={!student.isWhatsApp ? { display: 'grid', gridTemplateColumns: '1fr', gap: '16px' } : undefined}>
                 <button onClick={handleCall} className="btn btn-outline" style={{ width: '100%', height: '54px', fontSize: '1.125rem' }}>
                   <Phone size={20} /> Call
                 </button>

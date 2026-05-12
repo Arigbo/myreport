@@ -164,7 +164,23 @@ label {
   backdrop-filter: blur(4px);
 }
 
+.grid-responsive-2-1 {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 24px;
+}
+
+.grid-responsive-1-1 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
 @media (max-width: 768px) {
+  .grid-responsive-2-1, .grid-responsive-1-1 {
+    grid-template-columns: 1fr !important;
+  }
+  
   .app-layout {
     flex-direction: column !important;
   }

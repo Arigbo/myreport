@@ -130,7 +130,7 @@ export default function AnalysisPage() {
   return (
     <LayoutWrapper>
       <div style={{ maxWidth: '1200px', margin: '0 auto' }}>
-        <header style={{ marginBottom: '40px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <header style={{ marginBottom: '40px', display: 'flex', flexWrap: 'wrap', gap: '16px', justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
             <h2 style={{ fontSize: '2rem', display: 'flex', alignItems: 'center', gap: '12px' }}>
               <BarChart3 size={32} color="var(--primary)" /> Ministry Analysis
@@ -173,7 +173,7 @@ export default function AnalysisPage() {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '24px', marginBottom: '40px' }}>
           <div className="glass card" style={{ padding: '24px' }}>
             <h4 style={{ color: 'var(--text-muted)', fontSize: '0.875rem', marginBottom: '8px', textTransform: 'uppercase' }}>Current Month Totals</h4>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+            <div className="grid-responsive-1-1">
               <div>
                 <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Hours</p>
                 <p style={{ fontSize: '1.5rem', fontWeight: 700 }}>{user?.role === 'baptised' ? '-' : totals.hours}</p>
@@ -208,7 +208,7 @@ export default function AnalysisPage() {
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '32px', marginBottom: '40px' }}>
+        <div className="grid-responsive-2-1" style={{ gap: '32px', marginBottom: '40px' }}>
           <div className="glass card" style={{ padding: '32px' }}>
             <h3 style={{ fontSize: '1.25rem', marginBottom: '24px', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <TrendingUp size={20} color="var(--primary)" /> 6-Month Trends

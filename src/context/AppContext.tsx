@@ -9,6 +9,7 @@ import {
 import { 
   doc, 
   getDoc, 
+  getDocs, 
   setDoc, 
   updateDoc, 
   collection, 
@@ -33,6 +34,9 @@ export interface ReportEntry {
   returnVisits: number;
   bibleStudies: number;
   publications: number;
+  attendanceCount?: number;
+  attendanceDates?: string;
+  studentStudyCounts?: Record<string, number>;
   createdAt: any;
 }
 
@@ -67,13 +71,16 @@ interface AppContextType {
   reports: ReportEntry[];
   bibleStudents: BibleStudent[];
   updateUser: (profile: Partial<UserProfile>) => Promise<void>;
-  addReport: (report: Omit<ReportEntry, 'id' | 'userId' | 'createdAt'>) => Promise<void>;
+  addReport: (report: Omit<ReportEntry, 'id' | 'userId' | 'createdAt'>) => Promise<ReportEntry | null>;
   updateReport: (id: string, report: Partial<ReportEntry>) => Promise<void>;
   deleteReport: (id: string) => Promise<void>;
   addBibleStudent: (student: Omit<BibleStudent, 'id' | 'userId' | 'createdAt'>) => Promise<void>;
   deleteBibleStudent: (id: string) => Promise<void>;
   isInitialized: boolean;
   isMonthLocked: (dateStr: string) => boolean;
+  finalizeMonth: (month: string, newlyAddedReport?: ReportEntry) => Promise<void>;
+  finalizeMonthWithTotals: (month: string, totals: any) => Promise<void>;
+  sentMonths: string[];
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -147,13 +154,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           (err) => console.error("Students listener error:", err)
         );
 
-        // Fetch sent months
+        // Fetch sent months — read the 'month' field, not the doc ID
         const sentQuery = query(
           collection(db, 'sent_reports'),
           where('userId', '==', firebaseUser.uid)
         );
         const unsubSent = onSnapshot(sentQuery, (snapshot) => {
-          setSentMonths(snapshot.docs.map(doc => doc.id));
+          const months = snapshot.docs
+            .map(d => d.data().month as string)
+            .filter(Boolean);
+          setSentMonths(months);
         });
 
         setIsInitialized(true);
@@ -174,8 +184,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => unsubscribe();
   }, []);
 
-  // ... (keep checkAutomatedSending logic)
-
   const addBibleStudent = async (student: Omit<BibleStudent, 'id' | 'userId' | 'createdAt'>) => {
     if (!fbUser) return;
     await addDoc(collection(db, 'bible_students'), {
@@ -190,42 +198,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await deleteDoc(doc(db, 'bible_students', id));
   };
 
-  // Automatic sending logic: Check if previous month reports exist and haven't been sent
-  useEffect(() => {
-    if (fbUser && reports.length > 0 && isInitialized) {
-      const checkAutomatedSending = async () => {
-        const now = new Date();
-        const currentMonthStr = now.toISOString().slice(0, 7);
-        
-        // Find all months in reports
-        const allMonths = Array.from(new Set(reports.map(r => r.date.slice(0, 7))));
-        
-        for (const month of allMonths) {
-          // If it's a past month and hasn't been sent yet
-          if (month < currentMonthStr && !sentMonths.includes(month)) {
-            console.log(`Automatically finalizing report for ${month}...`);
-            await finalizeMonth(month);
-          }
-        }
-      };
+  // Note: Automatic finalization of past months is handled by the Cloud Function
+  // (autoFinalizeMonthlyReports) which runs on the 1st of each month.
+  // The client side only finalizes when the user explicitly confirms on the preview page.
 
-      checkAutomatedSending();
-    }
-  }, [fbUser, reports, sentMonths, isInitialized]);
-
-  const finalizeMonth = async (month: string) => {
+  const finalizeMonth = async (month: string, newlyAddedReport?: ReportEntry) => {
     if (!fbUser) return;
     
-    const monthReports = reports.filter(r => r.date.startsWith(month));
-    if (monthReports.length === 0) return;
+    console.log(`Finalizing month: ${month}`);
+    
+    // Fetch user reports
+    const reportsRef = collection(db, 'reports');
+    const q = query(reportsRef, where('userId', '==', fbUser.uid));
+    const snap = await getDocs(q);
+    
+    let monthReports = snap.docs
+      .map(doc => ({ id: doc.id, ...doc.data() } as ReportEntry))
+      .filter(r => r.date.startsWith(month));
 
-    const totals = monthReports.reduce((acc, curr) => ({
-      hours: acc.hours + curr.hours,
-      returnVisits: acc.returnVisits + curr.returnVisits,
-      bibleStudies: Math.max(acc.bibleStudies, curr.bibleStudies),
-      publications: acc.publications + curr.publications,
-      attendance: acc.attendance || curr.attendance
-    }), { hours: 0, returnVisits: 0, bibleStudies: 0, publications: 0, attendance: false });
+    // Ensure the report we just added is included, even if Firestore index is lagging
+    if (newlyAddedReport && newlyAddedReport.date.startsWith(month)) {
+      if (!monthReports.some(r => r.id === newlyAddedReport.id)) {
+        monthReports.push(newlyAddedReport);
+      }
+    }
+    
+    if (monthReports.length === 0) {
+      console.warn("No reports found for month:", month);
+      return;
+    }
+
+    const totals = monthReports.reduce((acc, curr) => {
+      const mergedStudyCounts = { ...acc.studentStudyCounts };
+      if (curr.studentStudyCounts) {
+        Object.entries(curr.studentStudyCounts).forEach(([studentId, count]) => {
+          mergedStudyCounts[studentId] = (mergedStudyCounts[studentId] || 0) + count;
+        });
+      }
+
+      return {
+        hours: acc.hours + curr.hours,
+        returnVisits: acc.returnVisits + curr.returnVisits,
+        bibleStudies: Math.max(acc.bibleStudies, curr.bibleStudies),
+        publications: acc.publications + curr.publications,
+        attendance: acc.attendance || curr.attendance,
+        attendanceCount: acc.attendanceCount + (curr.attendanceCount || (curr.attendance ? 1 : 0)),
+        studentStudyCounts: mergedStudyCounts
+      };
+    }, { hours: 0, returnVisits: 0, bibleStudies: 0, publications: 0, attendance: false, attendanceCount: 0, studentStudyCounts: {} as Record<string, number> });
 
     // Mark as sent in Firestore
     await setDoc(doc(db, 'sent_reports', month), {
@@ -240,6 +260,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     console.log(`Report for ${month} sent to ${user?.overseerEmail}`);
   };
 
+  const finalizeMonthWithTotals = async (month: string, totals: any) => {
+    if (!fbUser) throw new Error("You must be signed in to finalize reports.");
+    
+    // Re-fetch the latest user profile to get overseerEmail (in case it was just saved)
+    let overseerEmail = user?.overseerEmail || '';
+    let userFirestoreEmail = '';
+    try {
+      const freshUserSnap = await getDoc(doc(db, 'users', fbUser.uid));
+      if (freshUserSnap.exists()) {
+        const freshData = freshUserSnap.data();
+        overseerEmail = freshData.overseerEmail || overseerEmail;
+        userFirestoreEmail = freshData.email || '';
+      }
+    } catch (fetchErr) {
+      console.warn("Could not re-fetch user profile:", fetchErr);
+    }
+
+    // Use Firebase Auth email as the most reliable source for the user's address
+    const userEmail = fbUser.email || userFirestoreEmail;
+    
+    console.log(`Finalizing ${month} — overseer: ${overseerEmail}, user: ${userEmail}`);
+
+    try {
+      // Document ID: userId_month (e.g. "abc123_2026-03") — unique per user+month
+      const docId = `${fbUser.uid}_${month}`;
+      await setDoc(doc(db, 'sent_reports', docId), {
+        userId: fbUser.uid,
+        month,
+        totals,
+        overseerEmail,
+        userEmail,   // stored so Cloud Function can send confirmation without extra lookup
+        status: 'sent',
+        sentAt: serverTimestamp()
+      });
+      
+      console.log(`sent_reports/${docId} written successfully.`);
+      setSentMonths(prev => prev.includes(month) ? prev : [...prev, month]);
+    } catch (err: any) {
+      console.error("Firestore write to sent_reports failed:", err.code, err.message);
+      throw new Error(`Failed to save report: ${err.message}`);
+    }
+  };
+
   const updateUser = async (profile: Partial<UserProfile>) => {
     if (!fbUser) return;
     const userRef = doc(db, 'users', fbUser.uid);
@@ -248,7 +311,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addReport = async (report: Omit<ReportEntry, 'id' | 'userId' | 'createdAt'>) => {
-    if (!fbUser) return;
+    if (!fbUser) {
+      console.error("addReport failed: No authenticated user.");
+      throw new Error("You must be signed in to save reports.");
+    }
+    
+    console.log("Attempting to save report for date:", report.date);
     
     // Check for existing entry for this day
     const existing = reports.find(r => r.date === report.date);
@@ -257,14 +325,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (isMonthLocked(report.date)) {
-      throw new Error('Reports for past months cannot be modified once they are sent.');
+      throw new Error('This month has already been finalized and sent to your overseer. It cannot be modified.');
     }
 
-    await addDoc(collection(db, 'reports'), {
-      ...report,
-      userId: fbUser.uid,
-      createdAt: serverTimestamp()
-    });
+    try {
+      const docRef = await addDoc(collection(db, 'reports'), {
+        ...report,
+        userId: fbUser.uid,
+        createdAt: serverTimestamp()
+      });
+
+      console.log("Report saved successfully with ID:", docRef.id);
+
+      return {
+        id: docRef.id,
+        userId: fbUser.uid,
+        ...report
+      } as ReportEntry;
+    } catch (err: any) {
+      console.error("Firestore addDoc error:", err);
+      throw new Error(`Failed to save report to database: ${err.message}`);
+    }
   };
 
   const updateReport = async (id: string, report: Partial<ReportEntry>) => {
@@ -289,9 +370,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const isMonthLocked = (dateStr: string) => {
     const month = dateStr.slice(0, 7);
-    const currentMonth = new Date().toISOString().slice(0, 7);
-    // Lock if it's a past month (automated sending happens when month changes)
-    return month < currentMonth;
+    return sentMonths.includes(month);
   };
 
   return (
@@ -308,7 +387,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         addBibleStudent,
         deleteBibleStudent,
         isInitialized,
-        isMonthLocked
+        isMonthLocked,
+        finalizeMonth,
+        finalizeMonthWithTotals,
+        sentMonths
       }}
     >
       {children}

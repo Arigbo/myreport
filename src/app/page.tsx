@@ -52,7 +52,7 @@ export default function Dashboard() {
       </header>
 
       <div className="card" style={{ 
-        height: '240px', 
+        minHeight: '240px', 
         marginBottom: '40px', 
         backgroundImage: 'url(/dashboard_hero_1778425330141.png)', 
         backgroundSize: 'cover', 
@@ -61,7 +61,7 @@ export default function Dashboard() {
         overflow: 'hidden',
         display: 'flex',
         alignItems: 'center',
-        padding: '0 40px'
+        padding: '40px 5%'
       }}>
         <div style={{ position: 'relative', zIndex: 1, color: 'white' }}>
           <h3 style={{ fontSize: '1.75rem', marginBottom: '8px', color: 'white' }}>Your Service, Simplified.</h3>
@@ -78,7 +78,7 @@ export default function Dashboard() {
       </div>
 
       {!user?.overseerEmail && (
-        <div className="card" style={{ backgroundColor: '#fff7ed', border: '1px solid #ffedd5', marginBottom: '32px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="card" style={{ backgroundColor: '#fff7ed', border: '1px solid #ffedd5', marginBottom: '32px', display: 'flex', flexWrap: 'wrap', gap: '16px', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
             <AlertCircle color="#f97316" />
             <div>
@@ -106,7 +106,7 @@ export default function Dashboard() {
         ))}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '24px' }}>
+      <div className="grid-responsive-2-1">
         <section>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
             <h3 style={{ fontSize: '1.25rem' }}>Recent Activity</h3>

@@ -14,10 +14,9 @@ const Sidebar = ({ isOpen, setIsOpen }: { isOpen?: boolean, setIsOpen?: (v: bool
 
   const navItems = [
     { name: 'Dashboard', icon: Home, path: '/' },
-    { name: 'New Entry', icon: PlusCircle, path: '/new-report' },
+    { name: 'Field Service Report', icon: History, path: '/field-service-report' },
     { name: 'Analysis', icon: BarChart2, path: '/analysis' },
     { name: 'Bible Students', icon: Users, path: '/students' },
-    { name: 'Field Service Report', icon: History, path: '/field-service-report' },
     { name: 'Settings', icon: Settings, path: '/settings' },
   ];
 
