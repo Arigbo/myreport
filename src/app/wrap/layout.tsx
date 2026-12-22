@@ -5,7 +5,7 @@ const display = Bricolage_Grotesque({ subsets: ['latin'], variable: '--font-disp
 const serif = Instrument_Serif({ subsets: ['latin'], weight: '400', style: ['normal', 'italic'], variable: '--font-serif', display: 'swap' });
 
 export const metadata: Metadata = {
-  title: 'Wrapped · MyReport',
+  title: 'Wrapped',
   description: 'Your year in service, wrapped up with a soundtrack.',
 };
 

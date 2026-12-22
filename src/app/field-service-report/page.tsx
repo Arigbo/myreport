@@ -2,18 +2,23 @@
 
 import React, { Suspense, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
-  AlertCircle, BookOpen, Calendar, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Clock, Edit2, FileDown, FileText,
-  Lock, PlusCircle, Send, Trash2, Unlock, Users,
+  AlertCircle, BookOpen, CalendarDays, CheckCircle2, Clock, FileDown, FileText, Lock, Pencil, Plus, Send, Trash2, Unlock, Users,
 } from 'lucide-react';
-import LayoutWrapper from '@/components/LayoutWrapper';
-import MonthPicker from '@/components/MonthPicker';
+import AppShell, { ScreenLoader } from '@/components/shell/AppShell';
+import PageHeader from '@/components/ui/PageHeader';
+import MonthSwitcher from '@/components/ui/MonthSwitcher';
+import Notice from '@/components/ui/Notice';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
+import EmptyState, { SkeletonList } from '@/components/ui/EmptyState';
+import { useToast } from '@/components/ui/Toast';
 import { useApp } from '@/context/AppContext';
 import { isPioneerRole, logsForMonth, summarizeMonth } from '@/lib/reportTotals';
 import { downloadReportPdf } from '@/lib/reportShare';
-import { addMonths, currentMonthStr, formatDate, monthLabel } from '@/lib/dates';
+import { currentMonthStr, formatDate, monthLabel } from '@/lib/dates';
 import { formatRange } from '@/lib/study';
+import { logMetrics } from '@/lib/logMetrics';
 
 const VIA: Record<string, string> = { email: 'by email', whatsapp: 'on WhatsApp', copy: 'by message', pdf: 'as a PDF', auto: 'automatically' };
 
@@ -22,290 +27,268 @@ function sentOn(sentAt: unknown) {
   return d ? d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }) : '';
 }
 
-function FieldServiceReportContent() {
+const isMonth = (m: string | null): m is string => !!m && /^\d{4}-\d{2}$/.test(m);
+
+function ReportsContent() {
   const { reports, sentReports, bibleStudents, deleteReport, reopenMonth, user, isMonthLocked, reportsLoaded } = useApp();
-  const initialMonth = useSearchParams().get('month');
+  const router = useRouter();
+  const toast = useToast();
+  const params = useSearchParams();
   const thisMonth = currentMonthStr();
-  const [selectedMonth, setSelectedMonth] = useState(initialMonth && /^\d{4}-\d{2}$/.test(initialMonth) ? initialMonth : thisMonth);
-  const [isPickerOpen, setIsPickerOpen] = useState(false);
-  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [selectedMonth, setSelectedMonth] = useState(() => (isMonth(params.get('month')) ? params.get('month')! : thisMonth));
+  const [deleteId, setDeleteId] = useState<string | null>(null);
   const [confirmReopen, setConfirmReopen] = useState(false);
   const [error, setError] = useState('');
 
   const pioneer = isPioneerRole(user?.role);
   const isPastMonth = selectedMonth < thisMonth;
   const summary = useMemo(() => summarizeMonth(selectedMonth, reports, sentReports), [selectedMonth, reports, sentReports]);
-  const logs = useMemo(
-    () => logsForMonth(reports, selectedMonth).sort((a, b) => b.date.localeCompare(a.date)),
-    [reports, selectedMonth],
-  );
+  const logs = useMemo(() => logsForMonth(reports, selectedMonth).sort((a, b) => b.date.localeCompare(a.date)), [reports, selectedMonth]);
   const { totals, sent } = summary;
-  const isSent = !!sent;
 
-  /** What was studied with each student on a given log. */
-  const studyLine = (reportId: string, studentId: string) => {
-    const student = bibleStudents.find(s => s.id === studentId);
-    const session = student?.sessions?.find(s => s.reportId === reportId);
-    return { name: student?.name ?? 'Removed student', detail: session ? `${session.materialTitle}, ${formatRange(session)}` : '' };
+  const changeMonth = (m: string) => {
+    setSelectedMonth(m);
+    setError('');
+    // Keep the month in the address, so Back and refresh return here.
+    router.replace(m === thisMonth ? '/field-service-report' : `/field-service-report?month=${m}`, { scroll: false });
+  };
+
+  const studentName = (id: string) => bibleStudents.find(s => s.id === id)?.name;
+  const studyDetail = (reportId: string, studentId: string) => {
+    const session = bibleStudents.find(s => s.id === studentId)?.sessions?.find(s => s.reportId === reportId);
+    return session ? `${session.materialTitle}, ${formatRange(session)}` : '';
   };
 
   const stats = [
-    { icon: <CalendarDays size={14} />, label: 'Days in ministry', value: totals.attendanceCount },
-    { icon: <BookOpen size={14} />, label: 'Bible studies', value: totals.bibleStudies },
-    { icon: <Users size={14} />, label: 'Return visits', value: totals.returnVisits },
-    ...(pioneer
-      ? [
-          { icon: <Clock size={14} />, label: 'Hours', value: totals.hours },
-          { icon: <FileText size={14} />, label: 'Publications', value: totals.publications },
-        ]
-      : []),
+    { icon: CalendarDays, label: 'Days in ministry', value: totals.attendanceCount },
+    ...(pioneer ? [{ icon: Clock, label: 'Hours', value: totals.hours }] : []),
+    { icon: Users, label: 'Return visits', value: totals.returnVisits },
+    { icon: BookOpen, label: 'Bible studies', value: totals.bibleStudies },
+    ...(pioneer ? [{ icon: FileText, label: 'Publications', value: totals.publications }] : []),
   ];
 
+  const status = sent
+    ? { tone: 'badge-success', icon: CheckCircle2, text: 'Sent' }
+    : isPastMonth
+      ? { tone: 'badge-warning', icon: AlertCircle, text: summary.source === 'none' ? 'Nothing logged' : 'Not sent yet' }
+      : { tone: 'badge-info', icon: Clock, text: 'In progress' };
+
+  const downloadPdf = () =>
+    downloadReportPdf({ name: user?.name || '', role: user?.role, month: selectedMonth, totals, logs, status: sent ? 'Sent' : undefined }).catch(err =>
+      setError(`Couldn't create the PDF: ${(err as Error).message}`),
+    );
+
+  const toDelete = logs.find(l => l.id === deleteId);
+
   return (
-    <div style={{ maxWidth: '1000px', margin: '0 auto' }}>
-      <header style={{ marginBottom: '32px', display: 'flex', flexWrap: 'wrap', gap: '16px', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div>
-          <h2 style={{ fontSize: '1.75rem' }}>Field Service Report</h2>
-          <p style={{ color: 'var(--text-muted)' }}>Your daily logs, and the monthly report you send your overseer.</p>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', border: '1px solid var(--border)', borderRadius: 12, background: 'white' }}>
-            <button className="icon-btn" onClick={() => setSelectedMonth(addMonths(selectedMonth, -1))} aria-label="Previous month">
-              <ChevronLeft size={18} />
-            </button>
-            <button
-              onClick={() => setIsPickerOpen(true)}
-              style={{ padding: '8px 6px', fontWeight: 600, background: 'none', color: 'var(--primary)', display: 'flex', alignItems: 'center', gap: 8, minWidth: 150, justifyContent: 'center' }}
-            >
-              <Calendar size={16} /> {monthLabel(selectedMonth)}
-            </button>
-            <button className="icon-btn" onClick={() => setSelectedMonth(addMonths(selectedMonth, 1))} disabled={selectedMonth >= thisMonth} aria-label="Next month" style={{ opacity: selectedMonth >= thisMonth ? 0.3 : 1 }}>
-              <ChevronRight size={18} />
-            </button>
-          </div>
-          <Link href="/new-report" className="btn btn-primary">
-            <PlusCircle size={18} /> Log activity
-          </Link>
-        </div>
-      </header>
-
-      {isPickerOpen && <MonthPicker currentMonth={selectedMonth} onChange={setSelectedMonth} onClose={() => setIsPickerOpen(false)} />}
-
-      {error && (
-        <div className="notice error" style={{ marginBottom: 20 }}>
-          <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} /> <span>{error}</span>
-        </div>
-      )}
-
-      {/* Month summary */}
-      <section className="glass card" style={{ padding: '24px', marginBottom: '24px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: '20px', flexWrap: 'wrap' }}>
-          <div>
-            <h3 style={{ fontSize: '1.25rem', marginBottom: '4px' }}>{monthLabel(selectedMonth)}</h3>
-            <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-              {summary.source === 'sent' && logs.length === 0
-                ? 'Sent as monthly totals (no daily logs)'
-                : `${logs.length} daily log${logs.length === 1 ? '' : 's'}`}
-            </p>
-          </div>
-          <span
-            style={{
-              padding: '6px 12px', borderRadius: '20px', fontSize: '0.75rem', fontWeight: 600,
-              backgroundColor: isSent ? '#dcfce7' : isPastMonth ? '#fff7ed' : '#e0f2fe',
-              color: isSent ? '#166534' : isPastMonth ? '#c2410c' : '#0369a1',
-              display: 'flex', alignItems: 'center', gap: '6px',
-            }}
-          >
-            {isSent ? <CheckCircle2 size={14} /> : isPastMonth ? <AlertCircle size={14} /> : <Clock size={14} />}
-            {isSent ? 'Sent' : isPastMonth ? 'Not sent yet' : 'In progress'}
-          </span>
-        </div>
-
-        <div className="stat-grid" style={{ marginBottom: 20 }}>
-          {stats.map(stat => (
-            <div key={stat.label} className="stat">
-              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>{stat.icon} {stat.label}</span>
-              <strong>{stat.value}</strong>
-            </div>
-          ))}
-        </div>
-
-        {isSent ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <p style={{ flex: 1, minWidth: 220, color: '#15803d', fontSize: '0.875rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Lock size={16} /> Sent{sent?.sentVia && VIA[sent.sentVia] ? ` ${VIA[sent.sentVia]}` : ''}{sentOn(sent?.sentAt) ? ` on ${sentOn(sent?.sentAt)}` : ''}. This month is locked.
-            </p>
-            <Link href={`/new-report/preview?month=${selectedMonth}`} className="btn btn-ghost btn-sm">
-              <Send size={15} /> Share again
+    <div className="page page-narrow" style={{ maxWidth: 880 }}>
+      <PageHeader
+        title="Field service report"
+        subtitle="Your daily logs, and the monthly report you send your overseer."
+        actions={
+          <>
+            <MonthSwitcher month={selectedMonth} onChange={changeMonth} />
+            <Link href="/new-report" className="btn btn-primary hide-mobile">
+              <Plus size={18} /> Log activity
             </Link>
-            <button className="btn btn-ghost btn-sm" onClick={() => setConfirmReopen(true)}>
-              <Unlock size={15} /> Reopen
-            </button>
-          </div>
-        ) : summary.source === 'none' ? (
-          isPastMonth ? (
-            <div className="notice warn">
-              <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-              <span>
-                Nothing logged for {monthLabel(selectedMonth)}. To send this month&apos;s report,{' '}
-                <Link href="/new-report" style={{ fontWeight: 700, textDecoration: 'underline' }}>log activity</Link> and pick a date in {monthLabel(selectedMonth)}: you&apos;ll be able to enter the month&apos;s totals.
-              </span>
-            </div>
-          ) : (
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem' }}>Log each day you share in the ministry. At the end of the month, send the report from here.</p>
-          )
-        ) : (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <p style={{ flex: 1, minWidth: 220, color: 'var(--text-muted)', fontSize: '0.875rem' }}>
-              {isPastMonth
-                ? 'This month is over. Send the report to your overseer by email or WhatsApp.'
-                : 'Keep logging through the month. You can send the report once the month ends.'}
-            </p>
-            <button
-              className="btn btn-ghost btn-sm"
-              onClick={() =>
-                downloadReportPdf({ name: user?.name || '', role: user?.role, month: selectedMonth, totals, logs }).catch(err => setError((err as Error).message))
-              }
-            >
-              <FileDown size={15} /> PDF
-            </button>
-            <Link href={`/new-report/preview?month=${selectedMonth}`} className={`btn btn-sm ${isPastMonth ? 'btn-primary' : 'btn-ghost'}`}>
-              <Send size={15} /> Send report
-            </Link>
-          </div>
-        )}
-      </section>
+          </>
+        }
+      />
 
-      {/* Daily logs */}
-      <section className="glass card" style={{ padding: 0, overflow: 'hidden' }}>
-        {!reportsLoaded ? (
-          <p className="empty-state">Loading…</p>
-        ) : logs.length === 0 ? (
-          <div className="empty-state" style={{ padding: '56px 24px' }}>
-            <FileText size={44} color="var(--border)" style={{ marginBottom: 12 }} />
-            <p>No daily logs for this month.</p>
-          </div>
-        ) : (
-          <ul style={{ listStyle: 'none' }}>
-            {logs.map((report, i) => {
-              const locked = isMonthLocked(report.date);
-              const studentIds = Object.keys(report.studentStudyCounts || {});
-              return (
-                <li key={report.id} style={{ display: 'flex', gap: 16, padding: '18px 24px', borderTop: i ? '1px solid var(--border)' : 'none', alignItems: 'flex-start' }}>
-                  <div style={{ width: 52, flexShrink: 0, textAlign: 'center' }}>
-                    <div style={{ fontSize: '1.375rem', fontWeight: 700, lineHeight: 1 }}>{Number(report.date.slice(8, 10))}</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{formatDate(report.date, false).split(',')[0]}</div>
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    {report.attendance ? (
-                      <div className="chip-row" style={{ gap: 6 }}>
-                        {pioneer && <span className="chip soft" style={{ padding: '3px 10px', fontSize: '0.75rem' }}>{report.hours || 0} h</span>}
-                        <span className="chip soft" style={{ padding: '3px 10px', fontSize: '0.75rem' }}>{report.returnVisits || 0} RV</span>
-                        <span className="chip soft" style={{ padding: '3px 10px', fontSize: '0.75rem' }}>{studentIds.length || report.bibleStudies || 0} BS</span>
-                        {pioneer && <span className="chip soft" style={{ padding: '3px 10px', fontSize: '0.75rem' }}>{report.publications || 0} pubs</span>}
-                      </div>
-                    ) : (
-                      <span style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>Didn&apos;t share in the ministry</span>
-                    )}
-                    {studentIds.length > 0 && (
-                      <ul style={{ listStyle: 'none', marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        {studentIds.map(id => {
-                          const line = studyLine(report.id, id);
-                          return (
-                            <li key={id} style={{ fontSize: '0.8125rem', display: 'flex', gap: 6, alignItems: 'baseline' }}>
-                              <BookOpen size={12} color="var(--primary)" style={{ flexShrink: 0, position: 'relative', top: 1 }} />
-                              <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-                                <Link href={`/students/view?id=${encodeURIComponent(id)}`} style={{ fontWeight: 600 }}>{line.name}</Link>
-                                {line.detail && <span style={{ color: 'var(--text-muted)' }}> · {line.detail}</span>}
-                              </span>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                  </div>
-                  {locked ? (
-                    <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <Lock size={12} /> Locked
-                    </span>
-                  ) : (
-                    <div style={{ display: 'flex' }}>
-                      <Link href={`/new-report?edit=${report.id}`} className="icon-btn" aria-label={`Edit ${formatDate(report.date)}`}>
-                        <Edit2 size={17} />
-                      </Link>
-                      <button onClick={() => setDeleteConfirmId(report.id)} className="icon-btn danger" aria-label={`Delete ${formatDate(report.date)}`}>
-                        <Trash2 size={17} />
-                      </button>
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+      {error && <Notice tone="error" className="mb-2">{error}</Notice>}
 
-      {deleteConfirmId && (
-        <div className="modal-backdrop animate-fade" role="alertdialog" aria-modal="true">
-          <div className="glass card modal" style={{ maxWidth: 400, textAlign: 'center' }}>
-            <div style={{ width: 60, height: 60, borderRadius: '50%', backgroundColor: '#fee2e2', color: '#ef4444', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
-              <Trash2 size={28} />
+      <div className="stack">
+        {/* Month summary */}
+        <section className="card card-pad-lg" aria-labelledby="summary-heading">
+          <div className="card-header" style={{ alignItems: 'flex-start' }}>
+            <div>
+              <h2 id="summary-heading" className="card-title" style={{ fontSize: '1.25rem' }}>{monthLabel(selectedMonth)}</h2>
+              <p className="card-subtitle">
+                {summary.source === 'sent' && logs.length === 0
+                  ? 'Sent as monthly totals'
+                  : `${logs.length} daily log${logs.length === 1 ? '' : 's'}`}
+              </p>
             </div>
-            <h3 style={{ marginBottom: 10 }}>Delete this day?</h3>
-            <p style={{ color: 'var(--text-muted)', marginBottom: 26 }}>The log is removed. Studies you recorded stay in each student&apos;s history.</p>
-            <div style={{ display: 'flex', gap: 12 }}>
-              <button onClick={() => setDeleteConfirmId(null)} className="btn btn-outline" style={{ flex: 1 }}>Cancel</button>
-              <button
-                onClick={() => {
-                  deleteReport(deleteConfirmId).catch(err => setError((err as Error).message));
-                  setDeleteConfirmId(null);
-                }}
-                className="btn btn-primary"
-                style={{ flex: 1, backgroundColor: '#ef4444' }}
+            <span className={`badge ${status.tone}`}>
+              <status.icon size={14} /> {status.text}
+            </span>
+          </div>
+
+          <div className="stat-grid">
+            {stats.map(s => (
+              <div key={s.label} className="stat">
+                <span className="stat-label">
+                  <s.icon size={14} /> {s.label}
+                </span>
+                <div className="stat-value">{s.value}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-3">
+            {sent ? (
+              <div className="row row-wrap" style={{ gap: 10 }}>
+                <p className="row text-sm grow" style={{ gap: 8, color: 'var(--success-text)', fontWeight: 600, flexBasis: 240 }}>
+                  <Lock size={16} style={{ flexShrink: 0 }} />
+                  <span>
+                    Sent{sent.sentVia && VIA[sent.sentVia] ? ` ${VIA[sent.sentVia]}` : ''}
+                    {sentOn(sent.sentAt) ? ` on ${sentOn(sent.sentAt)}` : ''}. This month is locked.
+                  </span>
+                </p>
+                <Link href={`/new-report/preview?month=${selectedMonth}`} className="btn btn-secondary btn-sm">
+                  <Send size={15} /> Share again
+                </Link>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmReopen(true)}>
+                  <Unlock size={15} /> Reopen
+                </button>
+              </div>
+            ) : summary.source === 'none' ? (
+              isPastMonth ? (
+                <Notice
+                  tone="warn"
+                  title={`Nothing logged for ${monthLabel(selectedMonth)}`}
+                  actions={
+                    <Link href={`/new-report?month=${selectedMonth}`} className="btn btn-secondary btn-sm">
+                      Enter this month&apos;s totals
+                    </Link>
+                  }
+                >
+                  You can still send this month&apos;s report by entering its totals.
+                </Notice>
+              ) : (
+                <p className="text-sm muted">Log each day you share in the ministry. When the month ends, send your report from here.</p>
+              )
+            ) : (
+              <div className="row row-wrap" style={{ gap: 10 }}>
+                <p className="text-sm muted grow" style={{ flexBasis: 240 }}>
+                  {isPastMonth
+                    ? 'This month is over. Review the numbers and send them to your overseer.'
+                    : 'Keep logging through the month. You can send the report once it ends.'}
+                </p>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={downloadPdf}>
+                  <FileDown size={15} /> PDF
+                </button>
+                <Link href={`/new-report/preview?month=${selectedMonth}`} className={`btn btn-sm ${isPastMonth ? 'btn-primary' : 'btn-secondary'}`}>
+                  <Send size={15} /> {isPastMonth ? 'Review & send' : 'Preview report'}
+                </Link>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Daily logs */}
+        <section aria-labelledby="logs-heading">
+          <h2 id="logs-heading" className="section-title">Daily logs</h2>
+          <div className="card card-flush">
+            {!reportsLoaded ? (
+              <SkeletonList rows={4} height={56} />
+            ) : logs.length === 0 ? (
+              <EmptyState
+                icon={<FileText size={26} />}
+                title="No daily logs"
+                action={
+                  !sent && (
+                    <Link href={selectedMonth === thisMonth ? '/new-report' : `/new-report?month=${selectedMonth}`} className="btn btn-primary">
+                      <Plus size={18} /> Log activity
+                    </Link>
+                  )
+                }
               >
-                Delete
-              </button>
-            </div>
+                {sent ? 'This month was sent as totals.' : `Nothing logged in ${monthLabel(selectedMonth)} yet.`}
+              </EmptyState>
+            ) : (
+              <ul className="list">
+                {logs.map(log => {
+                  const locked = isMonthLocked(log.date);
+                  const studentIds = Object.keys(log.studentStudyCounts || {}).filter(id => studentName(id));
+                  return (
+                    <li key={log.id} className="list-item list-item-top">
+                      <span className={`date-badge${log.attendance ? '' : ' date-badge-muted'}`}>
+                        <strong>{Number(log.date.slice(8, 10))}</strong>
+                        <span>{formatDate(log.date, false).split(',')[0]}</span>
+                      </span>
+                      <div className="list-item-body">
+                        <p className="list-item-title">{formatDate(log.date, false)}</p>
+                        <p className="list-item-meta">{logMetrics(log, pioneer)}</p>
+                        {studentIds.length > 0 && (
+                          <ul className="study-lines">
+                            {studentIds.map(id => {
+                              const detail = studyDetail(log.id, id);
+                              return (
+                                <li key={id} className="study-line">
+                                  <BookOpen size={12} />
+                                  <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                                    <Link href={`/students/view?id=${encodeURIComponent(id)}`}>{studentName(id)}</Link>
+                                    {detail && ` · ${detail}`}
+                                  </span>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                      {locked ? (
+                        <span className="tag tag-neutral" title="This month has been sent">
+                          <Lock size={12} /> Locked
+                        </span>
+                      ) : (
+                        <div className="list-item-actions">
+                          <Link href={`/new-report?edit=${log.id}`} className="icon-btn" aria-label={`Edit ${formatDate(log.date)}`}>
+                            <Pencil size={17} />
+                          </Link>
+                          <button type="button" onClick={() => setDeleteId(log.id)} className="icon-btn danger" aria-label={`Delete ${formatDate(log.date)}`}>
+                            <Trash2 size={17} />
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
-        </div>
+        </section>
+      </div>
+
+      {toDelete && (
+        <ConfirmDialog
+          title={`Delete ${formatDate(toDelete.date, false)}?`}
+          body="The log is removed from this month. Studies you recorded stay in each student's history."
+          confirmLabel="Delete log"
+          onCancel={() => setDeleteId(null)}
+          onConfirm={async () => {
+            await deleteReport(toDelete.id);
+            setDeleteId(null);
+            toast('Daily log deleted');
+          }}
+        />
       )}
 
       {confirmReopen && (
-        <div className="modal-backdrop animate-fade" role="alertdialog" aria-modal="true">
-          <div className="glass card modal" style={{ maxWidth: 420, textAlign: 'center' }}>
-            <div style={{ width: 60, height: 60, borderRadius: '50%', backgroundColor: '#fef3c7', color: '#b45309', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
-              <Unlock size={28} />
-            </div>
-            <h3 style={{ marginBottom: 10 }}>Reopen {monthLabel(selectedMonth)}?</h3>
-            <p style={{ color: 'var(--text-muted)', marginBottom: 26, lineHeight: 1.5 }}>
-              You&apos;ll be able to change this month&apos;s logs again. Your overseer already has the old report, so send them the corrected one afterwards.
-            </p>
-            <div style={{ display: 'flex', gap: 12 }}>
-              <button onClick={() => setConfirmReopen(false)} className="btn btn-outline" style={{ flex: 1 }}>Cancel</button>
-              <button
-                onClick={() => {
-                  reopenMonth(selectedMonth).catch(err => setError((err as Error).message));
-                  setConfirmReopen(false);
-                }}
-                className="btn btn-primary"
-                style={{ flex: 1 }}
-              >
-                Reopen
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          tone="warn"
+          icon={<Unlock size={24} />}
+          title={`Reopen ${monthLabel(selectedMonth)}?`}
+          body="You'll be able to change this month's logs again. Your overseer already has the old report, so send them the corrected one afterwards."
+          confirmLabel="Reopen month"
+          onCancel={() => setConfirmReopen(false)}
+          onConfirm={async () => {
+            await reopenMonth(selectedMonth);
+            setConfirmReopen(false);
+            toast(`${monthLabel(selectedMonth)} reopened`);
+          }}
+        />
       )}
     </div>
   );
 }
 
-export default function FieldServiceReport() {
+export default function FieldServiceReportPage() {
   return (
-    <LayoutWrapper>
-      <Suspense fallback={<div className="empty-state">Loading…</div>}>
-        <FieldServiceReportContent />
+    <AppShell>
+      <Suspense fallback={<ScreenLoader />}>
+        <ReportsContent />
       </Suspense>
-    </LayoutWrapper>
+    </AppShell>
   );
 }

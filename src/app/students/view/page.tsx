@@ -3,10 +3,13 @@
 import React, { Suspense, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import {
-  ArrowLeft, BookOpen, CalendarDays, MessageSquare, NotebookPen, Pencil, Phone, Plus, Trash2, User,
-} from 'lucide-react';
-import LayoutWrapper from '@/components/LayoutWrapper';
+import { BookOpen, CalendarDays, MessageCircle, NotebookPen, Pencil, Phone, Plus, Trash2, UserX } from 'lucide-react';
+import AppShell, { ScreenLoader, initials } from '@/components/shell/AppShell';
+import PageHeader from '@/components/ui/PageHeader';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
+import EmptyState from '@/components/ui/EmptyState';
+import Notice from '@/components/ui/Notice';
+import { useToast } from '@/components/ui/Toast';
 import StudyModal from '@/components/StudyModal';
 import StudentFormModal from '@/components/StudentFormModal';
 import { useApp, type LogResult, type StudyDraft } from '@/context/AppContext';
@@ -16,14 +19,15 @@ import { currentMonthStr, formatDate, monthLabel } from '@/lib/dates';
 import { deleteImpact } from '@/lib/students';
 
 const LOG_MESSAGE: Record<LogResult, string> = {
-  created: 'Study saved, and a daily log was created for that day.',
-  updated: "Study saved and added to that day's log.",
-  locked: "Study saved. That month's report was already sent, so it wasn't added to the report.",
+  created: 'Study saved and a daily log created for that day',
+  updated: "Study saved and added to that day's log",
+  locked: "Study saved. That month was already sent, so its report wasn't changed",
 };
 
 function StudentDetails() {
   const id = useSearchParams().get('id') || '';
   const router = useRouter();
+  const toast = useToast();
   const {
     bibleStudents, studentsLoaded, recordStudy, updateStudySession, deleteStudySession, updateBibleStudent, deleteBibleStudent,
     reports, isMonthLocked,
@@ -35,7 +39,6 @@ function StudentDetails() {
   const [editingDetails, setEditingDetails] = useState(false);
   const [confirmDeleteSession, setConfirmDeleteSession] = useState<StudySession | null>(null);
   const [confirmDeleteStudent, setConfirmDeleteStudent] = useState(false);
-  const [toast, setToast] = useState('');
 
   const sessions = useMemo(() => sortSessions(student?.sessions), [student?.sessions]);
   const knownTitles = useMemo(
@@ -43,35 +46,36 @@ function StudentDetails() {
     [bibleStudents],
   );
 
-  const flash = (message: string) => {
-    setToast(message);
-    window.setTimeout(() => setToast(''), 4000);
-  };
-
-  if (!studentsLoaded) {
-    return <div className="empty-state">Loading student…</div>;
-  }
+  if (!studentsLoaded) return <ScreenLoader />;
 
   if (!student) {
     return (
-      <div className="glass card empty-state" style={{ maxWidth: 520, margin: '40px auto' }}>
-        <p style={{ marginBottom: 20 }}>This student couldn&apos;t be found. They may have been removed.</p>
-        <Link href="/students" className="btn btn-outline">
-          <ArrowLeft size={18} /> Back to students
-        </Link>
+      <div className="page page-narrow">
+        <div className="card">
+          <EmptyState
+            icon={<UserX size={26} />}
+            title="Student not found"
+            action={<Link href="/students" className="btn btn-primary">Back to students</Link>}
+          >
+            They may have been removed.
+          </EmptyState>
+        </div>
       </div>
     );
   }
 
+  const firstName = student.name.trim().split(/\s+/)[0];
   const latest = sessions[0];
   const thisMonth = sessions.filter(s => s.date.startsWith(currentMonthStr())).length;
   const first = sessions[sessions.length - 1];
   const digits = (student.phoneNumber || '').replace(/\D/g, '');
+  const days = (student.meetingDays || []).map(d => (d === 'Custom' ? 'Flexible' : d));
+  const impact = deleteImpact(student.id, reports, isMonthLocked);
 
   const handleRecord = async (draft: StudyDraft) => {
     const result = await recordStudy(student.id, draft);
     setRecording(false);
-    flash(LOG_MESSAGE[result]);
+    toast(LOG_MESSAGE[result], result === 'locked' ? 'info' : 'success');
   };
 
   const handleEdit = async (draft: StudyDraft) => {
@@ -83,157 +87,176 @@ function StudentDetails() {
       notes: draft.notes?.trim() || undefined,
     });
     setEditing(null);
-    flash('Study updated.');
+    toast('Study updated');
   };
 
   return (
-    <div style={{ maxWidth: 860, margin: '0 auto' }}>
-      <header style={{ marginBottom: 28, display: 'flex', alignItems: 'flex-start', gap: 14 }}>
-        <Link href="/students" className="icon-btn" aria-label="Back to students" style={{ border: '1px solid var(--border)', background: 'white' }}>
-          <ArrowLeft size={20} />
-        </Link>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <h2 style={{ fontSize: '1.75rem', overflowWrap: 'anywhere' }}>{student.name}</h2>
-          <div className="chip-row" style={{ marginTop: 8 }}>
-            {(student.meetingDays || []).map(day => (
-              <span key={day} className="chip soft">
-                <CalendarDays size={13} /> {day === 'Custom' ? 'Flexible' : day}
-              </span>
-            ))}
-          </div>
-        </div>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingDetails(true)}>
-          <Pencil size={16} /> <span className="hide-mobile">Edit</span>
-        </button>
-      </header>
-
-      {toast && (
-        <div className="notice success animate-fade" role="status" style={{ marginBottom: 20 }}>
-          {toast}
-        </div>
-      )}
-
-      {/* Now studying */}
-      <section className="glass card" style={{ padding: 28, marginBottom: 20, position: 'relative', overflow: 'hidden' }}>
-        <div style={{ position: 'absolute', inset: '0 0 auto 0', height: 4, background: 'linear-gradient(90deg, var(--primary), var(--accent))' }} />
-        {latest ? (
-          <div style={{ display: 'flex', gap: 18, alignItems: 'flex-start', flexWrap: 'wrap' }}>
-            <div style={{ width: 52, height: 52, borderRadius: 14, background: 'var(--secondary)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-              <BookOpen size={26} />
-            </div>
-            <div style={{ flex: 1, minWidth: 220 }}>
-              <p style={{ fontSize: '0.75rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--text-muted)', fontWeight: 600 }}>
-                Now studying · {materialLabel(latest.materialType)}
-              </p>
-              <h3 style={{ fontSize: '1.375rem', margin: '4px 0 6px' }}>{latest.materialTitle}</h3>
-              <p style={{ color: 'var(--text)' }}>
-                Next time, start from <strong>{latest.unit !== 'Other' ? `${latest.unit} ` : ''}{latest.stop}</strong>
-              </p>
-              <p className="field-hint">Last studied {formatDate(latest.date)}</p>
-            </div>
-            <button type="button" className="btn btn-primary" onClick={() => setRecording(true)}>
-              <Plus size={18} /> Record study
+    <div className="page" style={{ maxWidth: 920 }}>
+      <PageHeader
+        back={{ href: '/students', label: 'Bible students' }}
+        title={
+          <span className="row" style={{ gap: 14, alignItems: 'center' }}>
+            <span className="avatar avatar-lg" aria-hidden="true">{initials(student.name)}</span>
+            <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{student.name}</span>
+          </span>
+        }
+        actions={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setEditingDetails(true)}>
+              <Pencil size={16} /> Edit details
             </button>
-          </div>
-        ) : (
-          <div style={{ textAlign: 'center', padding: '8px 0' }}>
-            <NotebookPen size={36} color="var(--primary)" style={{ marginBottom: 12 }} />
-            <h3 style={{ marginBottom: 6 }}>No studies recorded yet</h3>
-            <p style={{ color: 'var(--text-muted)', marginBottom: 18, maxWidth: 420, marginInline: 'auto' }}>
-              Each time you study with {student.name.split(' ')[0]}, record what you studied and where you started and stopped.
-            </p>
-            <button type="button" className="btn btn-primary" onClick={() => setRecording(true)}>
-              <Plus size={18} /> Record first study
-            </button>
-          </div>
-        )}
-      </section>
-
-      {/* Contact + stats */}
-      <div className="grid-responsive-1-1" style={{ marginBottom: 20 }}>
-        <section className="glass card" style={{ padding: 24, margin: 0 }}>
-          <h4 style={{ marginBottom: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <User size={18} color="var(--primary)" /> Contact
-          </h4>
-          {student.phoneNumber ? (
-            <>
-              <p style={{ fontSize: '1.125rem', fontWeight: 600, marginBottom: 14 }}>{student.phoneNumber}</p>
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                <a href={`tel:${student.phoneNumber}`} className="btn btn-outline btn-sm" style={{ flex: 1 }}>
-                  <Phone size={16} /> Call
-                </a>
-                {student.isWhatsApp && digits && (
-                  <a href={`https://wa.me/${digits}`} target="_blank" rel="noreferrer" className="btn btn-sm" style={{ flex: 1, background: '#25D366', color: 'white' }}>
-                    <MessageSquare size={16} /> WhatsApp
-                  </a>
-                )}
-              </div>
-            </>
-          ) : (
-            <p style={{ color: 'var(--text-muted)' }}>
-              No phone number yet.{' '}
-              <button type="button" onClick={() => setEditingDetails(true)} style={{ background: 'none', color: 'var(--primary)', fontWeight: 600 }}>
-                Add one
+            {latest && (
+              <button type="button" className="btn btn-primary" onClick={() => setRecording(true)}>
+                <Plus size={18} /> Record study
               </button>
-            </p>
-          )}
-        </section>
+            )}
+          </>
+        }
+      />
 
-        <section className="glass card" style={{ padding: 24, margin: 0 }}>
-          <h4 style={{ marginBottom: 14 }}>Progress</h4>
-          <div className="stat-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
-            <div className="stat"><span>Studies</span><strong>{sessions.length}</strong></div>
-            <div className="stat"><span>This month</span><strong>{thisMonth}</strong></div>
-            <div className="stat"><span>Since</span><strong style={{ fontSize: '0.95rem' }}>{first ? monthLabel(first.date.slice(0, 7), 'short') : '—'}</strong></div>
-          </div>
-        </section>
-      </div>
-
-      {/* History */}
-      <section className="glass card" style={{ padding: 24 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-          <h4>Study history</h4>
-          {sessions.length > 0 && (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRecording(true)}>
-              <Plus size={16} /> Add
-            </button>
-          )}
-        </div>
-        {sessions.length === 0 ? (
-          <p className="empty-state" style={{ padding: 24 }}>Your studies will be listed here.</p>
-        ) : (
-          <ol style={{ listStyle: 'none', display: 'flex', flexDirection: 'column' }}>
-            {sessions.map((s, i) => (
-              <li key={s.id} style={{ display: 'flex', gap: 14, padding: '14px 0', borderTop: i ? '1px solid var(--border)' : 'none' }}>
-                <div style={{ width: 54, flexShrink: 0, textAlign: 'center' }}>
-                  <div style={{ fontSize: '1.25rem', fontWeight: 700, lineHeight: 1 }}>{Number(s.date.slice(8, 10))}</div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{monthLabel(s.date.slice(0, 7), 'short')}</div>
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <p style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>
-                    {s.materialTitle} <span className="chip soft" style={{ padding: '2px 8px', fontSize: '0.6875rem', marginLeft: 4 }}>{materialLabel(s.materialType)}</span>
+      <div className="split">
+        <div className="stack">
+          {/* Where to pick up */}
+          <section className="card card-pad-lg now-studying" aria-labelledby="now-heading">
+            {latest ? (
+              <div className="row" style={{ gap: 16, alignItems: 'flex-start' }}>
+                <span className="empty-icon" style={{ margin: 0, flexShrink: 0 }}>
+                  <BookOpen size={24} />
+                </span>
+                <div className="grow">
+                  <p className="page-eyebrow" style={{ marginBottom: 2 }}>Now studying · {materialLabel(latest.materialType)}</p>
+                  <h2 id="now-heading" style={{ fontSize: '1.375rem', overflowWrap: 'anywhere' }}>{latest.materialTitle}</h2>
+                  <p className="mt-1">
+                    Next time, start from{' '}
+                    <strong>
+                      {latest.unit !== 'Other' ? `${latest.unit} ` : ''}
+                      {latest.stop}
+                    </strong>
                   </p>
-                  <p style={{ color: 'var(--text)', marginTop: 2 }}>{formatRange(s)}</p>
-                  {s.notes && <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem', marginTop: 4, whiteSpace: 'pre-wrap' }}>{s.notes}</p>}
+                  <p className="hint">Last studied {formatDate(latest.date)}</p>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'flex-start' }}>
-                  <button type="button" className="icon-btn" onClick={() => setEditing(s)} aria-label={`Edit study on ${formatDate(s.date)}`}>
-                    <Pencil size={16} />
+              </div>
+            ) : (
+              <EmptyState
+                icon={<NotebookPen size={26} />}
+                title="No studies recorded yet"
+                action={
+                  <button type="button" className="btn btn-primary" onClick={() => setRecording(true)}>
+                    <Plus size={18} /> Record first study
                   </button>
-                  <button type="button" className="icon-btn danger" onClick={() => setConfirmDeleteSession(s)} aria-label={`Delete study on ${formatDate(s.date)}`}>
-                    <Trash2 size={16} />
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ol>
-        )}
-      </section>
+                }
+              >
+                Each time you study with {firstName}, record what you studied and where you stopped.
+              </EmptyState>
+            )}
+          </section>
 
-      <div style={{ textAlign: 'center', marginTop: 8 }}>
-        <button type="button" onClick={() => setConfirmDeleteStudent(true)} style={{ background: 'none', color: '#b91c1c', fontSize: '0.875rem', fontWeight: 600 }}>
-          Remove {student.name.split(' ')[0]} from my students
-        </button>
+          {/* History */}
+          <section aria-labelledby="history-heading">
+            <h2 id="history-heading" className="section-title">
+              Study history
+              {sessions.length > 0 && <span className="muted text-sm" style={{ fontWeight: 500 }}>{sessions.length}</span>}
+            </h2>
+            <div className="card card-flush">
+              {sessions.length === 0 ? (
+                <p className="empty-state">Your studies with {firstName} will be listed here.</p>
+              ) : (
+                <ol className="list">
+                  {sessions.map(s => (
+                    <li key={s.id} className="list-item list-item-top">
+                      <span className="date-badge">
+                        <strong>{Number(s.date.slice(8, 10))}</strong>
+                        <span>{monthLabel(s.date.slice(0, 7), 'short').split(' ')[0]}</span>
+                      </span>
+                      <div className="list-item-body">
+                        <p className="list-item-title" style={{ overflowWrap: 'anywhere' }}>
+                          {s.materialTitle} <span className="tag tag-neutral">{materialLabel(s.materialType)}</span>
+                        </p>
+                        <p className="list-item-meta">{formatRange(s)}</p>
+                        {s.notes && <p className="text-sm muted mt-1" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{s.notes}</p>}
+                      </div>
+                      <div className="list-item-actions">
+                        <button type="button" className="icon-btn" onClick={() => setEditing(s)} aria-label={`Edit study on ${formatDate(s.date)}`}>
+                          <Pencil size={16} />
+                        </button>
+                        <button type="button" className="icon-btn danger" onClick={() => setConfirmDeleteSession(s)} aria-label={`Delete study on ${formatDate(s.date)}`}>
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          </section>
+        </div>
+
+        <aside className="stack">
+          <section className="card card-pad">
+            <h2 className="card-title mb-2">Progress</h2>
+            <div className="stat-grid" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+              <div className="stat">
+                <span className="stat-label">Studies</span>
+                <div className="stat-value">{sessions.length}</div>
+              </div>
+              <div className="stat">
+                <span className="stat-label">This month</span>
+                <div className="stat-value">{thisMonth}</div>
+              </div>
+              <div className="stat">
+                <span className="stat-label">Since</span>
+                <div className="stat-value stat-value-sm">{first ? monthLabel(first.date.slice(0, 7), 'short') : '—'}</div>
+              </div>
+            </div>
+          </section>
+
+          <section className="card card-pad">
+            <h2 className="card-title mb-2">Contact</h2>
+            {student.phoneNumber ? (
+              <>
+                <p className="strong" style={{ fontSize: '1.0625rem', overflowWrap: 'anywhere' }}>{student.phoneNumber}</p>
+                <div className="row mt-2" style={{ gap: 10 }}>
+                  <a href={`tel:${student.phoneNumber}`} className="btn btn-secondary btn-sm grow">
+                    <Phone size={16} /> Call
+                  </a>
+                  {student.isWhatsApp && digits && (
+                    <a href={`https://wa.me/${digits}`} target="_blank" rel="noreferrer" className="btn btn-whatsapp btn-sm grow">
+                      <MessageCircle size={16} /> WhatsApp
+                    </a>
+                  )}
+                </div>
+              </>
+            ) : (
+              <p className="text-sm muted">
+                No phone number yet.{' '}
+                <button type="button" className="link-btn" onClick={() => setEditingDetails(true)}>Add one</button>
+              </p>
+            )}
+          </section>
+
+          <section className="card card-pad">
+            <h2 className="card-title mb-2">
+              <CalendarDays size={18} /> Study days
+            </h2>
+            {days.length ? (
+              <div className="chip-row">
+                {days.map(d => (
+                  <span key={d} className="tag">{d}</span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm muted">
+                Not set.{' '}
+                <button type="button" className="link-btn" onClick={() => setEditingDetails(true)}>Choose days</button>{' '}
+                to see {firstName} on your dashboard on those days.
+              </p>
+            )}
+          </section>
+
+          <button type="button" className="btn btn-danger-ghost btn-sm" style={{ alignSelf: 'center' }} onClick={() => setConfirmDeleteStudent(true)}>
+            <Trash2 size={15} /> Remove {firstName}
+          </button>
+        </aside>
       </div>
 
       {recording && (
@@ -268,7 +291,7 @@ function StudentDetails() {
           onSave={async fields => {
             await updateBibleStudent(student.id, fields);
             setEditingDetails(false);
-            flash('Details saved.');
+            toast('Details saved');
           }}
         />
       )}
@@ -276,13 +299,13 @@ function StudentDetails() {
       {confirmDeleteSession && (
         <ConfirmDialog
           title="Delete this study?"
-          body={`${confirmDeleteSession.materialTitle}, ${formatRange(confirmDeleteSession)} on ${formatDate(confirmDeleteSession.date)}. If it was the only study with ${student.name.split(' ')[0]} on that day's log, they'll be taken off that log too.`}
-          confirmLabel="Delete"
+          body={`${confirmDeleteSession.materialTitle}, ${formatRange(confirmDeleteSession)} on ${formatDate(confirmDeleteSession.date)}. If it was the only study with ${firstName} on that day's log, they'll be taken off that log too.`}
+          confirmLabel="Delete study"
           onCancel={() => setConfirmDeleteSession(null)}
           onConfirm={async () => {
             await deleteStudySession(student.id, confirmDeleteSession.id);
             setConfirmDeleteSession(null);
-            flash('Study deleted.');
+            toast('Study deleted');
           }}
         />
       )}
@@ -290,11 +313,17 @@ function StudentDetails() {
       {confirmDeleteStudent && (
         <ConfirmDialog
           title={`Remove ${student.name}?`}
-          body={`Their details and study history will be deleted. ${deleteImpact(student.id, reports, isMonthLocked) || 'Reports you’ve already sent keep the numbers you sent.'}`}
-          confirmLabel="Remove"
+          body={
+            <>
+              Their details and study history will be deleted. This can&apos;t be undone.
+              {impact ? <Notice tone="warn" className="mt-2">{impact}</Notice> : <span> Reports you&apos;ve already sent keep the numbers you sent.</span>}
+            </>
+          }
+          confirmLabel="Remove student"
           onCancel={() => setConfirmDeleteStudent(false)}
           onConfirm={async () => {
             await deleteBibleStudent(student.id);
+            toast(`${student.name} removed`);
             router.push('/students');
           }}
         />
@@ -303,51 +332,12 @@ function StudentDetails() {
   );
 }
 
-function ConfirmDialog({ title, body, confirmLabel, onCancel, onConfirm }: {
-  title: string; body: string; confirmLabel: string; onCancel: () => void; onConfirm: () => Promise<void>;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  return (
-    <div className="modal-backdrop animate-fade" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
-      <div className="glass card modal" style={{ maxWidth: 400, textAlign: 'center' }}>
-        <div style={{ width: 56, height: 56, borderRadius: '50%', background: '#fee2e2', color: '#ef4444', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 18px' }}>
-          <Trash2 size={26} />
-        </div>
-        <h3 id="confirm-title" style={{ marginBottom: 10 }}>{title}</h3>
-        <p style={{ color: 'var(--text-muted)', marginBottom: 24 }}>{body}</p>
-        {error && <div className="notice error" style={{ marginBottom: 16 }}>{error}</div>}
-        <div style={{ display: 'flex', gap: 12 }}>
-          <button type="button" onClick={onCancel} className="btn btn-outline" style={{ flex: 1 }}>Cancel</button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            style={{ flex: 1, backgroundColor: '#ef4444' }}
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await onConfirm();
-              } catch (err) {
-                setError((err as Error).message);
-                setBusy(false);
-              }
-            }}
-          >
-            {busy ? 'Working…' : confirmLabel}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export default function StudentPage() {
   return (
-    <LayoutWrapper>
-      <Suspense fallback={<div className="empty-state">Loading student…</div>}>
+    <AppShell>
+      <Suspense fallback={<ScreenLoader />}>
         <StudentDetails />
       </Suspense>
-    </LayoutWrapper>
+    </AppShell>
   );
 }

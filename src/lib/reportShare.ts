@@ -140,8 +140,11 @@ export async function downloadReportPdf(info: ReportInfo & { status?: string; lo
 }
 
 const csvCell = (v: string | number) => {
-  const s = String(v ?? '');
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  let s = String(v ?? '');
+  // Text starting with = + - @ would run as a formula in Excel or Sheets (a student named
+  // "=HYPERLINK(...)", say), so it gets a leading apostrophe and stays plain text.
+  if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
 /** Every daily log plus a month-by-month summary, as a CSV file for spreadsheets. */
@@ -150,14 +153,15 @@ export function downloadHistoryCsv(reports: ReportEntry[], sentReports: SentRepo
   [...reports]
     .sort((a, b) => a.date.localeCompare(b.date))
     .forEach(r => {
-      const ids = Object.keys(r.studentStudyCounts || {});
+      // Students who have since been deleted are left out, as they are everywhere else.
+      const ids = Object.keys(r.studentStudyCounts || {}).filter(id => studentNames[id]);
       rows.push([
         r.date,
         r.attendance ? 'Yes' : 'No',
         r.hours || 0,
         r.returnVisits || 0,
         ids.length || r.bibleStudies || 0,
-        ids.map(id => studentNames[id] || 'Removed student').join('; '),
+        ids.map(id => studentNames[id]).join('; '),
         r.publications || 0,
       ]);
     });

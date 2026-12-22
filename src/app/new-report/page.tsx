@@ -3,15 +3,19 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import {
-  AlertCircle, ArrowRight, BookOpen, Calendar, CalendarDays, Check, CheckCircle2, Clock, FileText, Lock, Pencil,
-  PlusCircle, Send, Users, X,
-} from 'lucide-react';
-import LayoutWrapper from '@/components/LayoutWrapper';
+import { ArrowRight, BookOpen, CalendarDays, Check, Clock, FileText, Lock, Pencil, Plus, UserPlus, Users, X } from 'lucide-react';
+import AppShell, { ScreenLoader } from '@/components/shell/AppShell';
+import PageHeader from '@/components/ui/PageHeader';
+import Notice from '@/components/ui/Notice';
+import Stepper from '@/components/ui/Stepper';
+import MonthSwitcher from '@/components/ui/MonthSwitcher';
+import Modal from '@/components/ui/Modal';
+import EmptyState from '@/components/ui/EmptyState';
+import { useToast } from '@/components/ui/Toast';
 import StudyModal from '@/components/StudyModal';
 import { useApp, type StudyDraft } from '@/context/AppContext';
 import type { BibleStudent } from '@/lib/types';
-import { currentMonthStr, formatDate, monthLabel, todayStr } from '@/lib/dates';
+import { addMonths, currentMonthStr, formatDate, monthLabel, parseDateStr, toDateStr, todayStr } from '@/lib/dates';
 import { formatRange } from '@/lib/study';
 import { isPioneerRole } from '@/lib/reportTotals';
 
@@ -27,9 +31,18 @@ interface FormState {
   publications: Num;
 }
 
-const blankForm = (): FormState => ({
-  date: todayStr(),
-  attendance: false,
+/** The date to start on: today, or the last day of a past month passed as ?month=YYYY-MM. */
+function startDate(month: string | null) {
+  const today = todayStr();
+  if (!month || !/^\d{4}-\d{2}$/.test(month) || month >= currentMonthStr()) return today;
+  const lastDay = parseDateStr(`${addMonths(month, 1)}-01`);
+  lastDay.setDate(0);
+  return toDateStr(lastDay);
+}
+
+const blankForm = (date: string): FormState => ({
+  date,
+  attendance: true,
   attendanceCount: '',
   hours: '',
   returnVisits: '',
@@ -42,28 +55,35 @@ function NewReportContent() {
     user, reports, reportsLoaded, addReport, updateReport, bibleStudents, addBibleStudent, sentMonths, syncLogSessions,
   } = useApp();
   const router = useRouter();
-  const editId = useSearchParams().get('edit');
+  const toast = useToast();
+  const params = useSearchParams();
+  const editId = params.get('edit');
 
   const today = todayStr();
-  const [formData, setFormData] = useState<FormState>(blankForm);
+  const yesterday = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 1);
+    return toDateStr(d);
+  }, []);
+
+  const [form, setForm] = useState<FormState>(() => blankForm(startDate(params.get('month'))));
   /** studentId → what was studied (null: selected on an older log, before details were recorded). */
   const [studies, setStudies] = useState<Record<string, StudyDraft | null>>({});
   const [studyFor, setStudyFor] = useState<BibleStudent | null>(null);
-  const [isSubmitted, setIsSubmitted] = useState(false);
   const [error, setError] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isAddingStudent, setIsAddingStudent] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [addingStudent, setAddingStudent] = useState(false);
   const [newStudentName, setNewStudentName] = useState('');
   const [summaryMode, setSummaryMode] = useState(true);
   const [loadedEdit, setLoadedEdit] = useState<string | null>(null);
 
-  const selectedMonth = formData.date.slice(0, 7);
-  const isPastMonth = selectedMonth < currentMonthStr();
-  const isMonthSent = sentMonths.includes(selectedMonth);
-  const monthHasLogs = reports.some(r => r.date.startsWith(selectedMonth));
-  const existingForDate = !editId ? reports.find(r => r.date === formData.date) : undefined;
+  const month = form.date.slice(0, 7);
+  const isPastMonth = month < currentMonthStr();
+  const isMonthSent = sentMonths.includes(month);
+  const monthHasLogs = reports.some(r => r.date.startsWith(month));
   const editing = editId ? reports.find(r => r.id === editId) : undefined;
-  const isPioneer = isPioneerRole(user?.role);
+  const existingForDate = !editId ? reports.find(r => r.date === form.date) : undefined;
+  const pioneer = isPioneerRole(user?.role);
   const selectedIds = Object.keys(studies);
 
   const knownTitles = useMemo(
@@ -73,11 +93,10 @@ function NewReportContent() {
 
   // Load the log being edited, including who was studied with and what.
   useEffect(() => {
-    // Wait for students too, so who was studied with (and what) loads complete.
     if (!reportsLoaded || !editing || loadedEdit === editing.id) return;
-    setFormData({
+    setForm({
       date: editing.date,
-      attendance: editing.attendance,
+      attendance: !!editing.attendance,
       attendanceCount: editing.attendanceCount || '',
       hours: editing.hours || '',
       returnVisits: editing.returnVisits || '',
@@ -93,13 +112,8 @@ function NewReportContent() {
     setLoadedEdit(editing.id);
   }, [reportsLoaded, editing, bibleStudents, loadedEdit]);
 
-  const handleNumber = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value === '' ? '' : Number(value) }));
-  };
-
-  const setDate = (date: string) => {
-    setFormData(prev => ({ ...prev, date }));
+  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
+    setForm(prev => ({ ...prev, [key]: value }));
     setError('');
   };
 
@@ -110,415 +124,349 @@ function NewReportContent() {
       return next;
     });
 
-  const handleQuickAdd = async () => {
+  const reportsHref = (m: string) => (m === currentMonthStr() ? '/field-service-report' : `/field-service-report?month=${m}`);
+
+  const handleQuickAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
     const name = newStudentName.trim();
     if (!name) return;
     try {
       const id = await addBibleStudent({ name, meetingDays: [], phoneNumber: '', isWhatsApp: false });
       setNewStudentName('');
-      setIsAddingStudent(false);
+      setAddingStudent(false);
       if (id) setStudyFor({ id, name, userId: '', meetingDays: [], sessions: [], createdAt: null });
     } catch (err) {
-      setError('Failed to add student: ' + (err as Error).message);
+      setError(`Couldn't add the student: ${(err as Error).message}`);
+      setAddingStudent(false);
     }
   };
 
   // ── Past month without logs: monthly totals → preview & send ──────────────
   const handleGoToPreview = (e: React.FormEvent) => {
     e.preventDefault();
-    const params = new URLSearchParams({
-      month: selectedMonth,
-      attendanceCount: String(Number(formData.attendanceCount) || 0),
-      hours: String(Number(formData.hours) || 0),
-      rvs: String(Number(formData.returnVisits) || 0),
-      studies: String(Number(formData.bibleStudies) || 0),
-      pubs: String(Number(formData.publications) || 0),
+    const q = new URLSearchParams({
+      month,
+      attendanceCount: String(Number(form.attendanceCount) || 0),
+      hours: String(Number(form.hours) || 0),
+      rvs: String(Number(form.returnVisits) || 0),
+      studies: String(Number(form.bibleStudies) || 0),
+      pubs: String(Number(form.publications) || 0),
     });
-    router.push(`/new-report/preview?${params.toString()}`);
+    router.push(`/new-report/preview?${q.toString()}`);
   };
 
   // ── Daily log ─────────────────────────────────────────────────────────────
-  const handleSubmitDaily = async (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (existingForDate) {
-      setError('You already logged this day. Edit that entry instead.');
-      return;
-    }
-    setIsSubmitting(true);
+    if (existingForDate) return setError('You already logged this day. Edit that entry instead.');
+    if (form.date > today) return setError("You can't log a day in the future.");
+    setSaving(true);
     const studentStudyCounts = Object.fromEntries(selectedIds.map(id => [id, editing?.studentStudyCounts?.[id] || 1]));
+    const went = form.attendance;
     const submission = {
-      date: formData.date,
-      attendance: formData.attendance,
-      attendanceCount: formData.attendance ? 1 : 0,
-      hours: formData.attendance ? Number(formData.hours) || 0 : 0,
-      returnVisits: formData.attendance ? Number(formData.returnVisits) || 0 : 0,
-      bibleStudies: formData.attendance ? selectedIds.length : 0,
-      publications: formData.attendance ? Number(formData.publications) || 0 : 0,
-      studentStudyCounts: formData.attendance ? studentStudyCounts : {},
+      date: form.date,
+      attendance: went,
+      attendanceCount: went ? 1 : 0,
+      hours: went && pioneer ? Number(form.hours) || 0 : 0,
+      returnVisits: went ? Number(form.returnVisits) || 0 : 0,
+      bibleStudies: went ? selectedIds.length : 0,
+      publications: went && pioneer ? Number(form.publications) || 0 : 0,
+      studentStudyCounts: went ? studentStudyCounts : {},
     };
     try {
       let reportId = editId;
       if (editId) await updateReport(editId, submission);
       else reportId = (await addReport(submission)).id;
-      if (reportId) await syncLogSessions(reportId, formData.date, formData.attendance ? studies : {});
-      setIsSubmitted(true);
+      if (reportId) await syncLogSessions(reportId, form.date, went ? studies : {});
+      toast(editId ? 'Changes saved' : `${form.date === today ? 'Today' : formatDate(form.date, false)} is logged`);
+      router.push(reportsHref(month));
     } catch (err) {
       setError((err as Error).message);
-    } finally {
-      setIsSubmitting(false);
+      setSaving(false);
     }
   };
 
-  if (editId && reportsLoaded && !editing) {
+  if (!reportsLoaded) return <ScreenLoader />;
+
+  if (editId && !editing) {
     return (
-      <LayoutWrapper>
-        <div className="glass card empty-state" style={{ maxWidth: 520, margin: '40px auto' }}>
-          <p style={{ marginBottom: 20 }}>That entry couldn&apos;t be found. It may have been deleted.</p>
-          <Link href="/field-service-report" className="btn btn-primary">View reports</Link>
+      <div className="page page-narrow">
+        <div className="card">
+          <EmptyState
+            icon={<FileText size={26} />}
+            title="That entry couldn't be found"
+            action={<Link href="/field-service-report" className="btn btn-primary">View reports</Link>}
+          >
+            It may have been deleted.
+          </EmptyState>
         </div>
-      </LayoutWrapper>
+      </div>
     );
   }
 
   // ── Month already sent ────────────────────────────────────────────────────
   if (isMonthSent) {
     return (
-      <LayoutWrapper>
-        <div style={{ maxWidth: '600px', margin: '0 auto' }}>
-          <div className="glass card" style={{ padding: '48px 32px', textAlign: 'center' }}>
-            <div style={{ width: '72px', height: '72px', borderRadius: '50%', backgroundColor: '#fef3c7', color: '#b45309', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
-              <Lock size={34} />
-            </div>
-            <h3 style={{ marginBottom: '12px', fontSize: '1.5rem' }}>{monthLabel(selectedMonth)} is already sent</h3>
-            <p style={{ color: 'var(--text-muted)', marginBottom: '28px', lineHeight: '1.6' }}>
-              You marked this month&apos;s report as sent, so it can&apos;t be changed. If you need to correct it, reopen the month on the Field Service Report page and send your overseer the corrected report.
-            </p>
-            <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', flexWrap: 'wrap' }}>
-              {!editId && (
-                <button onClick={() => setDate(today)} className="btn btn-outline">Log today instead</button>
-              )}
-              <Link href="/field-service-report" className="btn btn-primary">View reports</Link>
-            </div>
-          </div>
+      <div className="page page-narrow">
+        <PageHeader back={{ href: reportsHref(month), label: 'Reports' }} title={editId ? 'Edit entry' : 'Log activity'} />
+        <div className="card">
+          <EmptyState
+            icon={<Lock size={26} />}
+            title={`${monthLabel(month)} is already sent`}
+            action={
+              <div className="row row-wrap" style={{ justifyContent: 'center', gap: 10 }}>
+                {!editId && (
+                  <button type="button" onClick={() => set('date', today)} className="btn btn-secondary">
+                    Log today instead
+                  </button>
+                )}
+                <Link href={reportsHref(month)} className="btn btn-primary">
+                  View report
+                </Link>
+              </div>
+            }
+          >
+            Sent months are locked so their numbers stay as you sent them. To correct it, reopen the month on the report page, then send the corrected report.
+          </EmptyState>
         </div>
-      </LayoutWrapper>
-    );
-  }
-
-  // ── Saved ─────────────────────────────────────────────────────────────────
-  if (isSubmitted) {
-    return (
-      <LayoutWrapper>
-        <div style={{ maxWidth: '600px', margin: '0 auto' }}>
-          <div className="glass card animate-fade" style={{ padding: '48px 32px', textAlign: 'center' }}>
-            <div style={{ width: '72px', height: '72px', borderRadius: '50%', backgroundColor: '#ecfdf5', color: '#059669', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
-              <CheckCircle2 size={34} />
-            </div>
-            <h3 style={{ marginBottom: '12px', fontSize: '1.5rem', color: '#065f46' }}>{editId ? 'Entry updated' : 'Daily log saved'}</h3>
-            <p style={{ color: 'var(--text-muted)', margin: '0 auto 28px', lineHeight: '1.6', maxWidth: '420px' }}>
-              Your activity for <strong>{formatDate(formData.date)}</strong> is saved. When the month ends, send your report to your overseer from the Field Service Report page.
-            </p>
-            <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', flexWrap: 'wrap' }}>
-              {!editId && (
-                <button
-                  onClick={() => {
-                    setIsSubmitted(false);
-                    setFormData(blankForm());
-                    setStudies({});
-                  }}
-                  className="btn btn-outline"
-                >
-                  Log another day
-                </button>
-              )}
-              <Link href="/field-service-report" className="btn btn-primary">View reports</Link>
-            </div>
-          </div>
-        </div>
-      </LayoutWrapper>
+      </div>
     );
   }
 
   // ── Past month with no logs: monthly totals ───────────────────────────────
   if (isPastMonth && !editId && !monthHasLogs && summaryMode) {
     return (
-      <LayoutWrapper>
-        <div style={{ maxWidth: '700px', margin: '0 auto' }}>
-          <header style={{ marginBottom: '28px' }}>
-            <h2 style={{ fontSize: '2rem' }}>Past month report</h2>
-            <p style={{ color: 'var(--text-muted)' }}>Enter your totals for a month you didn&apos;t log day by day.</p>
-          </header>
+      <div className="page page-narrow">
+        <PageHeader
+          back={{ href: reportsHref(month), label: 'Reports' }}
+          title="Past month report"
+          subtitle="Enter the totals for a month you didn't log day by day."
+        />
+        <form onSubmit={handleGoToPreview} className="card card-pad-lg fade-in" noValidate>
+          <Notice tone="info" className="mb-3">
+            No daily logs for <strong>{monthLabel(month)}</strong>, so enter the month&apos;s totals. Next you&apos;ll review them and send them.{' '}
+            <button type="button" className="link-btn" style={{ color: 'inherit' }} onClick={() => setSummaryMode(false)}>
+              Log just {formatDate(form.date, false)} instead
+            </button>
+          </Notice>
 
-          <form onSubmit={handleGoToPreview} className="glass card animate-fade" style={{ padding: '32px' }}>
-            <div className="notice success" style={{ marginBottom: '28px' }}>
-              <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
-              <span>
-                You have no daily logs for <strong>{monthLabel(selectedMonth)}</strong>, so enter the month&apos;s totals. Next you&apos;ll review them and send them to your overseer.{' '}
-                <button type="button" onClick={() => setSummaryMode(false)} style={{ background: 'none', color: 'inherit', textDecoration: 'underline', fontWeight: 600 }}>
-                  Log just {formatDate(formData.date, false)} instead
-                </button>
-              </span>
-            </div>
+          <div className="field">
+            <span className="label">Month</span>
+            <MonthSwitcher month={month} onChange={m => set('date', startDate(m))} />
+          </div>
 
-            <div className="form-group" style={{ marginBottom: '28px' }}>
-              <label htmlFor="summary-date"><Calendar size={16} style={{ verticalAlign: 'middle', marginRight: '8px' }} />Month (pick any day in it)</label>
-              <input id="summary-date" type="date" value={formData.date} max={today} onChange={e => setDate(e.target.value)} required />
-              <p className="field-hint">Selected month: <strong>{monthLabel(selectedMonth)}</strong></p>
-            </div>
+          <div className="field-row mt-2">
+            <Stepper label="Days in ministry" icon={<CalendarDays size={16} />} value={form.attendanceCount} onChange={v => set('attendanceCount', v)} max={31} />
+            {pioneer && <Stepper label="Hours" icon={<Clock size={16} />} value={form.hours} onChange={v => set('hours', v)} step={1} />}
+            <Stepper label="Return visits" icon={<Users size={16} />} value={form.returnVisits} onChange={v => set('returnVisits', v)} />
+            <Stepper label="Bible studies" icon={<BookOpen size={16} />} value={form.bibleStudies} onChange={v => set('bibleStudies', v)} />
+            {pioneer && <Stepper label="Publications" icon={<FileText size={16} />} value={form.publications} onChange={v => set('publications', v)} />}
+          </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '20px', marginBottom: '28px' }}>
-              <div className="form-group" style={{ margin: 0 }}>
-                <label><CalendarDays size={16} style={{ verticalAlign: 'middle', marginRight: '8px' }} />Days in ministry</label>
-                <input type="number" name="attendanceCount" value={formData.attendanceCount} onChange={handleNumber} min="0" max="31" placeholder="0" />
-              </div>
-              {isPioneer && (
-                <div className="form-group" style={{ margin: 0 }}>
-                  <label><Clock size={16} style={{ verticalAlign: 'middle', marginRight: '8px' }} />Total hours</label>
-                  <input type="number" name="hours" value={formData.hours} onChange={handleNumber} min="0" step="0.5" placeholder="0" />
-                </div>
-              )}
-              <div className="form-group" style={{ margin: 0 }}>
-                <label><Users size={16} style={{ verticalAlign: 'middle', marginRight: '8px' }} />Return visits</label>
-                <input type="number" name="returnVisits" value={formData.returnVisits} onChange={handleNumber} min="0" placeholder="0" />
-              </div>
-              <div className="form-group" style={{ margin: 0 }}>
-                <label><BookOpen size={16} style={{ verticalAlign: 'middle', marginRight: '8px' }} />Bible studies</label>
-                <input type="number" name="bibleStudies" value={formData.bibleStudies} onChange={handleNumber} min="0" placeholder="0" />
-              </div>
-              {isPioneer && (
-                <div className="form-group" style={{ margin: 0 }}>
-                  <label><FileText size={16} style={{ verticalAlign: 'middle', marginRight: '8px' }} />Publications</label>
-                  <input type="number" name="publications" value={formData.publications} onChange={handleNumber} min="0" placeholder="0" />
-                </div>
-              )}
-            </div>
-
-            <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-              <Link href="/field-service-report" className="btn btn-outline">Cancel</Link>
-              <button type="submit" className="btn btn-primary">
-                Review & send <ArrowRight size={16} />
-              </button>
-            </div>
-          </form>
-        </div>
-      </LayoutWrapper>
+          <div className="form-actions form-actions-sticky">
+            <Link href={reportsHref(month)} className="btn btn-secondary">Cancel</Link>
+            <button type="submit" className="btn btn-primary">
+              Review &amp; send <ArrowRight size={18} />
+            </button>
+          </div>
+        </form>
+      </div>
     );
   }
 
   // ── Daily log form ────────────────────────────────────────────────────────
   return (
-    <LayoutWrapper>
-      <div style={{ maxWidth: '800px', margin: '0 auto' }}>
-        <header style={{ marginBottom: '28px' }}>
-          <h2 style={{ fontSize: '2rem' }}>{editId ? 'Edit entry' : 'New daily entry'}</h2>
-          <p style={{ color: 'var(--text-muted)' }}>{editId ? 'Update your activity for this day.' : 'Record your ministry activity for the day.'}</p>
-        </header>
+    <div className="page page-narrow">
+      <PageHeader
+        back={editId ? { href: reportsHref(month), label: 'Reports' } : undefined}
+        title={editId ? 'Edit entry' : 'Log activity'}
+        subtitle={editId ? formatDate(form.date) : 'Record a day of ministry. It only takes a few seconds.'}
+      />
 
-        {error && (
-          <div className="notice error animate-fade" style={{ marginBottom: '20px' }}>
-            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} /> <span>{error}</span>
-          </div>
-        )}
+      {error && <Notice tone="error" className="mb-2">{error}</Notice>}
 
-        <form onSubmit={handleSubmitDaily} className="glass card animate-fade" style={{ padding: '32px' }}>
-          <div className="form-group" style={{ marginBottom: '28px' }}>
-            <label htmlFor="log-date">Date of service</label>
-            <div style={{ position: 'relative' }}>
-              <Calendar size={18} style={{ position: 'absolute', left: '16px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-              <input
-                id="log-date"
-                type="date"
-                value={formData.date}
-                max={today}
-                onChange={e => setDate(e.target.value)}
-                style={{ paddingLeft: '48px' }}
-                required
-                disabled={!!editId}
-              />
-            </div>
-            {editId && <p className="field-hint">The date can&apos;t be changed while editing.</p>}
-
-            {existingForDate ? (
-              <div className="notice warn" style={{ marginTop: 12 }}>
-                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>
-                  You already logged {formatDate(formData.date, false)}.{' '}
-                  <Link href={`/new-report?edit=${existingForDate.id}`} style={{ fontWeight: 700, textDecoration: 'underline' }}>Edit that entry</Link>
-                </span>
+      <form onSubmit={handleSave} className="stack" noValidate>
+        <section className="card card-pad-lg">
+          {/* Date */}
+          <div className="field">
+            <label htmlFor="log-date">Date</label>
+            {!editId && (
+              <div className="chip-row" style={{ marginBottom: 10 }}>
+                <button type="button" className="chip" aria-pressed={form.date === today} onClick={() => set('date', today)}>
+                  Today
+                </button>
+                <button type="button" className="chip" aria-pressed={form.date === yesterday} onClick={() => set('date', yesterday)}>
+                  Yesterday
+                </button>
               </div>
-            ) : isPastMonth && monthHasLogs && !editId ? (
-              <div className="notice info" style={{ marginTop: 12 }}>
-                <Send size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>
-                  Adding a day you missed in {monthLabel(selectedMonth)}? Go ahead. When it&apos;s complete,{' '}
-                  <Link href={`/new-report/preview?month=${selectedMonth}`} style={{ fontWeight: 700, textDecoration: 'underline' }}>send that month&apos;s report</Link>.
-                </span>
-              </div>
-            ) : (
-              <p className="field-hint">This is a daily log. When the month ends, send your report from the Field Service Report page.</p>
             )}
+            <input id="log-date" type="date" value={form.date} max={today} onChange={e => e.target.value && set('date', e.target.value)} disabled={!!editId} required />
+            {editId && <p className="hint">To move this log to another day, delete it and log that day instead.</p>}
+            {existingForDate ? (
+              <Notice
+                tone="warn"
+                className="mt-1"
+                actions={
+                  <Link href={`/new-report?edit=${existingForDate.id}`} className="btn btn-secondary btn-sm">
+                    <Pencil size={15} /> Edit that entry
+                  </Link>
+                }
+              >
+                You already logged {formatDate(form.date, false)}.
+              </Notice>
+            ) : isPastMonth && !editId ? (
+              <p className="hint">
+                Adding a day you missed in {monthLabel(month)}? Go ahead, then{' '}
+                <Link href={`/new-report/preview?month=${month}`} className="link-btn">send that month&apos;s report</Link>.
+              </p>
+            ) : null}
           </div>
 
           {/* Attendance */}
-          <div style={{ marginBottom: '28px', backgroundColor: 'var(--secondary)', padding: '18px 20px', borderRadius: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-              <div style={{ padding: '10px', borderRadius: '10px', backgroundColor: 'white', color: 'var(--primary)' }}>
-                <CheckCircle2 size={22} />
-              </div>
-              <div>
-                <h4 style={{ fontWeight: 600 }}>Shared in the ministry</h4>
-                <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)' }}>Did you share in the ministry this day?</p>
-              </div>
-            </div>
-            <label className="switch" style={{ margin: 0 }}>
-              <input type="checkbox" checked={formData.attendance} onChange={e => setFormData(prev => ({ ...prev, attendance: e.target.checked }))} aria-label="Shared in the ministry" />
-              <span className="slider round"></span>
-            </label>
-          </div>
+          <label className="toggle-row mt-3" htmlFor="attendance">
+            <span className="toggle-row-text">
+              <strong>Shared in the ministry</strong>
+              <span>{form.attendance ? 'Add what you did below.' : 'Turn on if you went out this day.'}</span>
+            </span>
+            <span className="switch">
+              <input id="attendance" type="checkbox" checked={form.attendance} onChange={e => set('attendance', e.target.checked)} />
+              <span className="slider" />
+            </span>
+          </label>
 
-          <fieldset style={{ border: 'none', padding: 0, margin: 0, opacity: formData.attendance ? 1 : 0.5 }} disabled={!formData.attendance}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '20px', marginBottom: '28px' }}>
-              {isPioneer && (
-                <div className="form-group" style={{ margin: 0 }}>
-                  <label htmlFor="hours"><Clock size={16} style={{ verticalAlign: 'middle', marginRight: '8px' }} />Hours</label>
-                  <input id="hours" type="number" name="hours" value={formData.hours} onChange={handleNumber} min="0" max="24" step="0.25" placeholder="0" />
-                </div>
+          {form.attendance && (
+            <div className="field-row mt-3 fade-in">
+              {pioneer && (
+                <Stepper label="Hours" icon={<Clock size={16} />} value={form.hours} onChange={v => set('hours', v)} step={0.5} max={24} />
               )}
-              <div className="form-group" style={{ margin: 0 }}>
-                <label htmlFor="rvs"><Users size={16} style={{ verticalAlign: 'middle', marginRight: '8px' }} />Return visits</label>
-                <input id="rvs" type="number" name="returnVisits" value={formData.returnVisits} onChange={handleNumber} min="0" placeholder="0" />
-              </div>
-              {isPioneer && (
-                <div className="form-group" style={{ margin: 0 }}>
-                  <label htmlFor="pubs"><FileText size={16} style={{ verticalAlign: 'middle', marginRight: '8px' }} />Publications</label>
-                  <input id="pubs" type="number" name="publications" value={formData.publications} onChange={handleNumber} min="0" placeholder="0" />
-                </div>
+              <Stepper label="Return visits" icon={<Users size={16} />} value={form.returnVisits} onChange={v => set('returnVisits', v)} />
+              {pioneer && (
+                <Stepper label="Publications" icon={<FileText size={16} />} value={form.publications} onChange={v => set('publications', v)} />
               )}
             </div>
-
-            {/* Bible studies */}
-            <section style={{ marginBottom: '28px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: 12 }}>
-                <h3 style={{ fontSize: '1.125rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <BookOpen size={18} color="var(--primary)" /> Bible studies ({selectedIds.length})
-                </h3>
-                <button type="button" onClick={() => setIsAddingStudent(true)} style={{ fontSize: '0.8125rem', color: 'var(--primary)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px', background: 'none' }}>
-                  <PlusCircle size={14} /> New student
-                </button>
-              </div>
-              <p className="field-hint" style={{ marginTop: 0, marginBottom: 12 }}>Tap each student you studied with, then say what you studied and where you started and stopped.</p>
-
-              {bibleStudents.length > 0 ? (
-                <div className="chip-row">
-                  {bibleStudents.map(student => {
-                    const selected = student.id in studies;
-                    return (
-                      <button
-                        key={student.id}
-                        type="button"
-                        className={`chip${selected ? ' selected' : ''}`}
-                        onClick={() => (selected ? removeStudy(student.id) : setStudyFor(student))}
-                        aria-pressed={selected}
-                      >
-                        {student.name}
-                        {selected ? <Check size={14} /> : <PlusCircle size={14} />}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div style={{ padding: '18px', border: '1px dashed var(--border)', borderRadius: '12px', textAlign: 'center' }}>
-                  <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>No students yet. Use “New student” to add one.</p>
-                </div>
-              )}
-
-              {selectedIds.length > 0 && (
-                <ul style={{ listStyle: 'none', marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {selectedIds.map(id => {
-                    const student = bibleStudents.find(s => s.id === id);
-                    const draft = studies[id];
-                    return (
-                      <li key={id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 12, background: 'var(--background)' }}>
-                        <BookOpen size={16} color="var(--primary)" style={{ flexShrink: 0 }} />
-                        <span style={{ flex: 1, minWidth: 0, fontSize: '0.875rem' }}>
-                          <strong>{student?.name ?? 'Removed student'}</strong>
-                          <span style={{ color: 'var(--text-muted)' }}>
-                            {draft ? ` · ${draft.materialTitle}, ${formatRange(draft)}` : ' · no study details recorded'}
-                          </span>
-                        </span>
-                        {student && (
-                          <button type="button" className="icon-btn" onClick={() => setStudyFor(student)} aria-label={`Edit study with ${student.name}`}>
-                            <Pencil size={15} />
-                          </button>
-                        )}
-                        <button type="button" className="icon-btn danger" onClick={() => removeStudy(id)} aria-label={`Remove ${student?.name ?? 'student'}`}>
-                          <X size={15} />
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-          </fieldset>
-          {!formData.attendance && (
-            <p className="field-hint" style={{ marginTop: -12, marginBottom: 20 }}>Turn on “Shared in the ministry” to add hours, visits and studies.</p>
           )}
+        </section>
 
-          <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-            <Link href="/field-service-report" className="btn btn-outline">Cancel</Link>
-            <button type="submit" disabled={isSubmitting || !!existingForDate} className="btn btn-primary" style={{ padding: '12px 32px' }}>
-              {isSubmitting ? 'Saving…' : editId ? 'Save changes' : 'Save daily log'}
-            </button>
-          </div>
-        </form>
+        {form.attendance && (
+          <section className="card card-pad-lg fade-in" aria-labelledby="studies-heading">
+            <div className="card-header">
+              <div>
+                <h2 id="studies-heading" className="card-title">
+                  <BookOpen size={18} /> Bible studies
+                  {selectedIds.length > 0 && <span className="tag">{selectedIds.length}</span>}
+                </h2>
+                <p className="card-subtitle">Tap each student you studied with.</p>
+              </div>
+              <button type="button" className="btn btn-soft btn-sm" onClick={() => setAddingStudent(true)}>
+                <UserPlus size={16} /> <span className="hide-mobile">New student</span>
+                <span className="show-mobile">New</span>
+              </button>
+            </div>
 
-        {studyFor && (
-          <StudyModal
-            student={bibleStudents.find(s => s.id === studyFor.id) ?? studyFor}
-            initial={studies[studyFor.id] ?? undefined}
-            knownTitles={knownTitles}
-            saveLabel={studyFor.id in studies ? 'Save' : 'Add to log'}
-            onCancel={() => setStudyFor(null)}
-            onSave={draft => {
-              setStudies(prev => ({ ...prev, [studyFor.id]: { ...draft, date: formData.date } }));
-              setStudyFor(null);
-            }}
-          />
+            {bibleStudents.length > 0 ? (
+              <div className="chip-row">
+                {bibleStudents.map(student => {
+                  const selected = student.id in studies;
+                  return (
+                    <button
+                      key={student.id}
+                      type="button"
+                      className="chip"
+                      aria-pressed={selected}
+                      onClick={() => (selected ? removeStudy(student.id) : setStudyFor(student))}
+                    >
+                      {selected ? <Check size={15} /> : <Plus size={15} />}
+                      {student.name}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-sm muted">No students yet. Add one with “New student”.</p>
+            )}
+
+            {selectedIds.length > 0 && (
+              <ul className="stack-sm mt-2">
+                {selectedIds.map(id => {
+                  const student = bibleStudents.find(s => s.id === id);
+                  const draft = studies[id];
+                  return (
+                    <li key={id} className="selected-study">
+                      <BookOpen size={16} />
+                      <span className="grow text-sm">
+                        <strong>{student?.name ?? 'Student'}</strong>
+                        <span className="muted">{draft ? ` · ${draft.materialTitle}, ${formatRange(draft)}` : ' · no details recorded'}</span>
+                      </span>
+                      {student && (
+                        <button type="button" className="icon-btn" onClick={() => setStudyFor(student)} aria-label={`Edit study with ${student.name}`}>
+                          <Pencil size={16} />
+                        </button>
+                      )}
+                      <button type="button" className="icon-btn danger" onClick={() => removeStudy(id)} aria-label={`Remove ${student?.name ?? 'student'}`}>
+                        <X size={16} />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
         )}
 
-        {isAddingStudent && (
-          <div className="modal-backdrop animate-fade" role="dialog" aria-modal="true">
-            <form
-              className="glass card modal"
-              style={{ maxWidth: 400 }}
-              onSubmit={e => {
-                e.preventDefault();
-                handleQuickAdd();
-              }}
-            >
-              <h3 style={{ marginBottom: '18px' }}>New student</h3>
-              <div className="form-group" style={{ marginBottom: '22px' }}>
-                <label htmlFor="quick-name">Full name</label>
-                <input id="quick-name" type="text" value={newStudentName} onChange={e => setNewStudentName(e.target.value)} placeholder="Enter name" autoFocus />
-              </div>
-              <div style={{ display: 'flex', gap: '12px' }}>
-                <button type="button" onClick={() => setIsAddingStudent(false)} className="btn btn-outline" style={{ flex: 1 }}>Cancel</button>
-                <button type="submit" className="btn btn-primary" style={{ flex: 1 }} disabled={!newStudentName.trim()}>Add</button>
-              </div>
-            </form>
+        <div className="form-actions form-actions-sticky" style={{ marginTop: 4 }}>
+          <Link href={reportsHref(month)} className="btn btn-secondary">Cancel</Link>
+          <button type="submit" disabled={saving || !!existingForDate} className="btn btn-primary" style={{ minWidth: 160 }}>
+            {saving && <span className="spinner spinner-sm" style={{ borderTopColor: '#fff' }} />}
+            {saving ? 'Saving…' : editId ? 'Save changes' : 'Save log'}
+          </button>
+        </div>
+      </form>
+
+      {studyFor && (
+        <StudyModal
+          student={bibleStudents.find(s => s.id === studyFor.id) ?? studyFor}
+          initial={studies[studyFor.id] ?? undefined}
+          knownTitles={knownTitles}
+          saveLabel={studyFor.id in studies ? 'Save' : 'Add to log'}
+          onCancel={() => setStudyFor(null)}
+          onSave={draft => {
+            setStudies(prev => ({ ...prev, [studyFor.id]: { ...draft, date: form.date } }));
+            setStudyFor(null);
+          }}
+        />
+      )}
+
+      {addingStudent && (
+        <Modal
+          title="New Bible student"
+          subtitle="You can add their phone number and study days later."
+          size="sm"
+          onClose={() => setAddingStudent(false)}
+          onSubmit={handleQuickAdd}
+          footer={
+            <>
+              <button type="button" onClick={() => setAddingStudent(false)} className="btn btn-secondary">Cancel</button>
+              <button type="submit" className="btn btn-primary" disabled={!newStudentName.trim()}>Add student</button>
+            </>
+          }
+        >
+          <div className="field">
+            <label htmlFor="quick-name">Name</label>
+            <input id="quick-name" maxLength={200} value={newStudentName} onChange={e => setNewStudentName(e.target.value)} placeholder="Full name" autoComplete="off" data-autofocus />
           </div>
-        )}
-      </div>
-    </LayoutWrapper>
+        </Modal>
+      )}
+    </div>
   );
 }
 
-export default function NewReport() {
+export default function NewReportPage() {
   return (
-    <Suspense fallback={<LayoutWrapper><div className="empty-state">Loading…</div></LayoutWrapper>}>
-      <NewReportContent />
-    </Suspense>
+    <AppShell>
+      <Suspense fallback={<ScreenLoader />}>
+        <NewReportContent />
+      </Suspense>
+    </AppShell>
   );
 }
