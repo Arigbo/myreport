@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Home, PlusCircle, Settings, History, Send, BarChart2, LogOut, Users, X } from 'lucide-react';
+import { Home, PlusCircle, Settings, History, Send, BarChart2, LogOut, Users, X, Sparkles } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useApp } from '@/context/AppContext';
@@ -17,6 +17,7 @@ const Sidebar = ({ isOpen, setIsOpen }: { isOpen?: boolean, setIsOpen?: (v: bool
     { name: 'Field Service Report', icon: History, path: '/field-service-report' },
     { name: 'Analysis', icon: BarChart2, path: '/analysis' },
     { name: 'Bible Students', icon: Users, path: '/students' },
+    { name: 'Wrapped', icon: Sparkles, path: '/wrap' },
     { name: 'Settings', icon: Settings, path: '/settings' },
   ];
 
