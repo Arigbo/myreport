@@ -2,154 +2,168 @@
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { BookOpen, ChevronRight, MessageSquare, Phone, Search, Trash2, User, UserPlus } from 'lucide-react';
-import LayoutWrapper from '@/components/LayoutWrapper';
+import { BookOpen, ChevronRight, MessageCircle, Phone, Search, UserPlus, Users } from 'lucide-react';
+import AppShell, { initials } from '@/components/shell/AppShell';
+import PageHeader from '@/components/ui/PageHeader';
+import EmptyState, { SkeletonList } from '@/components/ui/EmptyState';
+import { useToast } from '@/components/ui/Toast';
 import StudentFormModal from '@/components/StudentFormModal';
 import { useApp } from '@/context/AppContext';
 import { formatRange, latestSession } from '@/lib/study';
-import { currentMonthStr, formatDate } from '@/lib/dates';
-import { deleteImpact } from '@/lib/students';
+import { currentMonthStr, formatDate, todayStr } from '@/lib/dates';
 
-export default function StudentsPage() {
-  const { bibleStudents, studentsLoaded, addBibleStudent, deleteBibleStudent, reports, isMonthLocked } = useApp();
+type Sort = 'recent' | 'name';
+
+function Students() {
+  const { bibleStudents, studentsLoaded, addBibleStudent } = useApp();
+  const toast = useToast();
   const [isAdding, setIsAdding] = useState(false);
   const [search, setSearch] = useState('');
-  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [sort, setSort] = useState<Sort>('recent');
 
   const month = currentMonthStr();
-  const filtered = useMemo(
-    () => bibleStudents.filter(s => s.name.toLowerCase().includes(search.trim().toLowerCase())),
-    [bibleStudents, search],
-  );
+  const today = todayStr();
+
+  const rows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return bibleStudents
+      .filter(s => s.name.toLowerCase().includes(q))
+      .map(s => ({ s, latest: latestSession(s) }))
+      .sort((a, b) =>
+        sort === 'name'
+          ? a.s.name.localeCompare(b.s.name)
+          : (b.latest?.date || '').localeCompare(a.latest?.date || '') || a.s.name.localeCompare(b.s.name),
+      );
+  }, [bibleStudents, search, sort]);
+
   const studiedThisMonth = bibleStudents.filter(s => s.sessions?.some(x => x.date.startsWith(month))).length;
-  const toDelete = bibleStudents.find(s => s.id === deleteConfirmId);
+  const totalStudies = bibleStudents.reduce((n, s) => n + (s.sessions?.length || 0), 0);
 
   return (
-    <LayoutWrapper>
-      <div style={{ maxWidth: '1000px', margin: '0 auto' }}>
-        <header style={{ marginBottom: '32px', display: 'flex', flexWrap: 'wrap', gap: '16px', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div>
-            <h2 style={{ fontSize: '1.75rem' }}>Bible Students</h2>
-            <p style={{ color: 'var(--text-muted)' }}>
-              {bibleStudents.length
-                ? `${bibleStudents.length} student${bibleStudents.length === 1 ? '' : 's'} · ${studiedThisMonth} studied with this month`
-                : 'Keep track of your studies: what you studied and where you stopped.'}
-            </p>
-          </div>
-          <button onClick={() => setIsAdding(true)} className="btn btn-primary">
+    <div className="page" style={{ maxWidth: 960 }}>
+      <PageHeader
+        title="Bible students"
+        subtitle={
+          bibleStudents.length
+            ? `${bibleStudents.length} student${bibleStudents.length === 1 ? '' : 's'} · ${studiedThisMonth} studied with this month`
+            : 'What you studied with each student, and where to pick up next time.'
+        }
+        actions={
+          <button type="button" onClick={() => setIsAdding(true)} className="btn btn-primary">
             <UserPlus size={18} /> Add student
           </button>
-        </header>
+        }
+      />
 
-        <div className="glass card" style={{ padding: '24px' }}>
-          {bibleStudents.length > 3 && (
-            <div style={{ position: 'relative', marginBottom: '20px' }}>
-              <Search size={18} style={{ position: 'absolute', left: '16px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-              <input type="search" placeholder="Search students…" value={search} onChange={e => setSearch(e.target.value)} style={{ paddingLeft: '48px' }} />
-            </div>
-          )}
+      {bibleStudents.length > 0 && (
+        <div className="stat-grid mb-3" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+          <div className="stat">
+            <span className="stat-label"><Users size={14} /> Students</span>
+            <div className="stat-value">{bibleStudents.length}</div>
+          </div>
+          <div className="stat">
+            <span className="stat-label"><BookOpen size={14} /> This month</span>
+            <div className="stat-value">{studiedThisMonth}</div>
+          </div>
+          <div className="stat">
+            <span className="stat-label">Studies</span>
+            <div className="stat-value">{totalStudies}</div>
+          </div>
+        </div>
+      )}
 
-          {!studentsLoaded ? (
-            <p className="empty-state">Loading students…</p>
-          ) : filtered.length === 0 ? (
-            <div className="empty-state">
-              <p style={{ marginBottom: bibleStudents.length ? 0 : 16 }}>
-                {bibleStudents.length ? 'No students match your search.' : 'No Bible students yet.'}
-              </p>
-              {!bibleStudents.length && (
-                <button className="btn btn-outline" onClick={() => setIsAdding(true)}>
+      {bibleStudents.length > 3 && (
+        <div className="row row-wrap mb-2" style={{ gap: 10 }}>
+          <div className="input-wrap grow" style={{ flexBasis: 220 }}>
+            <Search size={18} />
+            <input type="search" placeholder="Search students" aria-label="Search students" value={search} onChange={e => setSearch(e.target.value)} />
+          </div>
+          <div className="segmented" role="radiogroup" aria-label="Sort students">
+            <button type="button" role="radio" aria-checked={sort === 'recent'} onClick={() => setSort('recent')}>Recent</button>
+            <button type="button" role="radio" aria-checked={sort === 'name'} onClick={() => setSort('name')}>A–Z</button>
+          </div>
+        </div>
+      )}
+
+      <div className="card card-flush">
+        {!studentsLoaded ? (
+          <SkeletonList rows={4} height={60} />
+        ) : rows.length === 0 ? (
+          bibleStudents.length ? (
+            <EmptyState icon={<Search size={26} />} title="No matches">
+              No student&apos;s name contains “{search.trim()}”.
+            </EmptyState>
+          ) : (
+            <EmptyState
+              icon={<BookOpen size={26} />}
+              title="No Bible students yet"
+              action={
+                <button type="button" className="btn btn-primary" onClick={() => setIsAdding(true)}>
                   <UserPlus size={18} /> Add your first student
                 </button>
-              )}
-            </div>
-          ) : (
-            <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {filtered.map(student => {
-                const latest = latestSession(student);
-                return (
-                  <li key={student.id} className="student-row">
-                    <Link href={`/students/view?id=${encodeURIComponent(student.id)}`} className="student-row-link">
-                      <span className="student-avatar">
-                        <User size={24} strokeWidth={1.75} />
+              }
+            >
+              Add the people you study with. Each time you study, record where you stopped so you know where to start next time.
+            </EmptyState>
+          )
+        ) : (
+          <ul className="list">
+            {rows.map(({ s: student, latest }) => {
+              const days = (student.meetingDays || []).map(d => (d === 'Custom' ? 'Flexible' : d));
+              const studiedToday = latest?.date === today;
+              return (
+                <li key={student.id}>
+                  <Link href={`/students/view?id=${encodeURIComponent(student.id)}`} className="list-item">
+                    <span className="avatar" aria-hidden="true">{initials(student.name)}</span>
+                    <span className="list-item-body">
+                      <span className="list-item-title" style={{ display: 'block', overflowWrap: 'anywhere' }}>
+                        {student.name}
+                        {studiedToday && <span className="tag" style={{ marginLeft: 8 }}>Today</span>}
                       </span>
-                      <span style={{ flex: 1, minWidth: 0 }}>
-                        <span style={{ display: 'block', fontSize: '1.125rem', fontWeight: 600, overflowWrap: 'anywhere' }}>{student.name}</span>
-                        {latest ? (
-                          <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-muted)', fontSize: '0.875rem', marginTop: 2 }}>
-                            <BookOpen size={14} color="var(--primary)" style={{ flexShrink: 0 }} />
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {latest.materialTitle}, {formatRange(latest)} · {formatDate(latest.date, false)}
+                      <span className="list-item-meta truncate" style={{ display: 'block' }}>
+                        {latest
+                          ? `${latest.materialTitle}, ${formatRange(latest)} · ${formatDate(latest.date, false).replace(/^\w+, /, '')}`
+                          : 'No studies recorded yet'}
+                      </span>
+                      {(student.phoneNumber || days.length > 0) && (
+                        <span className="row text-xs muted mt-1" style={{ gap: 10, flexWrap: 'wrap' }}>
+                          {student.phoneNumber && (
+                            <span className="row" style={{ gap: 4 }}>
+                              {student.isWhatsApp ? <MessageCircle size={13} color="var(--whatsapp)" /> : <Phone size={13} />}
+                              {student.phoneNumber}
                             </span>
-                          </span>
-                        ) : (
-                          <span style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.875rem', marginTop: 2 }}>No studies recorded yet</span>
-                        )}
-                        {student.phoneNumber && (
-                          <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-muted)', fontSize: '0.8125rem', marginTop: 2 }}>
-                            {student.isWhatsApp ? <MessageSquare size={13} color="#25D366" /> : <Phone size={13} />}
-                            {student.phoneNumber}
-                          </span>
-                        )}
-                      </span>
-                      <span className="chip-row hide-mobile" style={{ maxWidth: 260, justifyContent: 'flex-end' }}>
-                        {(student.meetingDays || []).map(day => (
-                          <span key={day} className="chip soft" style={{ padding: '3px 10px', fontSize: '0.75rem' }}>
-                            {day === 'Custom' ? 'Flexible' : day.slice(0, 3)}
-                          </span>
-                        ))}
-                      </span>
-                      <ChevronRight size={18} color="var(--text-muted)" style={{ flexShrink: 0 }} />
-                    </Link>
-                    <button type="button" className="icon-btn danger" onClick={() => setDeleteConfirmId(student.id)} aria-label={`Remove ${student.name}`}>
-                      <Trash2 size={18} />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-
-        {isAdding && (
-          <StudentFormModal
-            onCancel={() => setIsAdding(false)}
-            onSave={async fields => {
-              await addBibleStudent(fields);
-              setIsAdding(false);
-            }}
-          />
-        )}
-
-        {toDelete && (
-          <div className="modal-backdrop animate-fade" role="alertdialog" aria-modal="true">
-            <div className="glass card modal" style={{ maxWidth: 400, textAlign: 'center' }}>
-              <div style={{ width: 56, height: 56, borderRadius: '50%', backgroundColor: '#fee2e2', color: '#ef4444', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 18px' }}>
-                <Trash2 size={26} />
-              </div>
-              <h3 style={{ marginBottom: 10 }}>Remove {toDelete.name}?</h3>
-              <p style={{ color: 'var(--text-muted)', marginBottom: deleteImpact(toDelete.id, reports, isMonthLocked) ? 12 : 24 }}>
-                Their details and study history will be deleted. This can&apos;t be undone.
-              </p>
-              {deleteImpact(toDelete.id, reports, isMonthLocked) && (
-                <div className="notice warn" style={{ marginBottom: 20, textAlign: 'left' }}>{deleteImpact(toDelete.id, reports, isMonthLocked)}</div>
-              )}
-              <div style={{ display: 'flex', gap: 12 }}>
-                <button onClick={() => setDeleteConfirmId(null)} className="btn btn-outline" style={{ flex: 1 }}>Cancel</button>
-                <button
-                  onClick={() => {
-                    deleteBibleStudent(toDelete.id);
-                    setDeleteConfirmId(null);
-                  }}
-                  className="btn btn-primary"
-                  style={{ flex: 1, backgroundColor: '#ef4444' }}
-                >
-                  Remove
-                </button>
-              </div>
-            </div>
-          </div>
+                          )}
+                          {days.length > 0 && <span>{days.map(d => (d === 'Flexible' ? d : d.slice(0, 3))).join(' · ')}</span>}
+                        </span>
+                      )}
+                    </span>
+                    <ChevronRight size={18} className="muted" style={{ flexShrink: 0 }} />
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </div>
-    </LayoutWrapper>
+
+      {isAdding && (
+        <StudentFormModal
+          onCancel={() => setIsAdding(false)}
+          onSave={async fields => {
+            await addBibleStudent(fields);
+            setIsAdding(false);
+            toast(`${fields.name} added`);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+export default function StudentsPage() {
+  return (
+    <AppShell>
+      <Students />
+    </AppShell>
   );
 }

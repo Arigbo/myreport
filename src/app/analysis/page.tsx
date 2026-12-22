@@ -2,76 +2,109 @@
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { BarChart3, Calendar, CheckCircle2, Clock, Download, FileSpreadsheet, PieChart, Send, TrendingUp } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, BarChart3, BookOpen, CalendarDays, CheckCircle2, Clock, FileDown, FileSpreadsheet, FileText, Minus, Send, TrendingUp, Users } from 'lucide-react';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import LayoutWrapper from '@/components/LayoutWrapper';
-import MonthPicker from '@/components/MonthPicker';
+import AppShell from '@/components/shell/AppShell';
+import PageHeader from '@/components/ui/PageHeader';
+import MonthSwitcher from '@/components/ui/MonthSwitcher';
+import Notice from '@/components/ui/Notice';
+import EmptyState from '@/components/ui/EmptyState';
 import { useApp } from '@/context/AppContext';
 import { isPioneerRole, logsForMonth, summarizeMonth } from '@/lib/reportTotals';
 import { downloadHistoryCsv, downloadReportPdf } from '@/lib/reportShare';
-import { currentMonthStr, monthLabel, monthShort, monthsEndingAt } from '@/lib/dates';
+import { addMonths, currentMonthStr, monthLabel, monthShort, monthsEndingAt } from '@/lib/dates';
+import { studiesOnLog } from '@/lib/logMetrics';
 
-const tooltipStyle = { backgroundColor: 'white', borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.1)' };
+const tooltipStyle = {
+  backgroundColor: 'var(--surface)',
+  border: '1px solid var(--border)',
+  borderRadius: 12,
+  boxShadow: 'var(--shadow-md)',
+  color: 'var(--text)',
+  fontSize: 13,
+};
+const axisTick = { fontSize: 12, fill: 'var(--chart-axis)' };
 
-export default function AnalysisPage() {
+function Delta({ now, before, label }: { now: number; before: number; label: string }) {
+  const diff = Math.round((now - before) * 100) / 100;
+  const Icon = diff > 0 ? ArrowUpRight : diff < 0 ? ArrowDownRight : Minus;
+  const color = diff > 0 ? 'var(--success-text)' : diff < 0 ? 'var(--text-3)' : 'var(--text-3)';
+  return (
+    <span className="row text-xs" style={{ gap: 2, color, marginTop: 4 }} title={`Compared with ${label}`}>
+      <Icon size={14} />
+      {diff === 0 ? 'Same as' : `${diff > 0 ? '+' : ''}${diff} vs`} {label}
+    </span>
+  );
+}
+
+function Insights() {
   const { user, reports, sentReports, bibleStudents } = useApp();
-  const [selectedMonth, setSelectedMonth] = useState(currentMonthStr());
-  const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const [month, setMonth] = useState(currentMonthStr());
   const [error, setError] = useState('');
   const pioneer = isPioneerRole(user?.role);
+  const isPast = month < currentMonthStr();
+  const prevMonth = addMonths(month, -1);
 
-  const summary = useMemo(() => summarizeMonth(selectedMonth, reports, sentReports), [selectedMonth, reports, sentReports]);
+  const summary = useMemo(() => summarizeMonth(month, reports, sentReports), [month, reports, sentReports]);
+  const prev = useMemo(() => summarizeMonth(prevMonth, reports, sentReports).totals, [prevMonth, reports, sentReports]);
   const { totals, sent } = summary;
-  const isPast = selectedMonth < currentMonthStr();
 
   // Six months up to the selected one; months sent as totals (no logs) count too.
-  const trendsData = useMemo(
+  const trend = useMemo(
     () =>
-      monthsEndingAt(selectedMonth, 6).map(m => {
+      monthsEndingAt(month, 6).map(m => {
         const t = summarizeMonth(m, reports, sentReports).totals;
         return { name: monthShort(m), hours: t.hours, rvs: t.returnVisits, studies: t.bibleStudies, days: t.attendanceCount };
       }),
-    [reports, sentReports, selectedMonth],
+    [reports, sentReports, month],
   );
 
-  const dailyData = useMemo(
+  const daily = useMemo(
     () =>
-      logsForMonth(reports, selectedMonth)
+      logsForMonth(reports, month)
         .sort((a, b) => a.date.localeCompare(b.date))
-        .map(r => ({
-          day: String(Number(r.date.slice(8))),
-          hours: r.hours || 0,
-          rvs: r.returnVisits || 0,
-          studies: Object.keys(r.studentStudyCounts || {}).length || r.bibleStudies || 0,
-        })),
-    [reports, selectedMonth],
+        .map(r => ({ day: String(Number(r.date.slice(8))), hours: Number(r.hours) || 0, rvs: Number(r.returnVisits) || 0, studies: studiesOnLog(r) })),
+    [reports, month],
   );
 
-  const yearTotals = useMemo(() => {
-    const year = selectedMonth.slice(0, 4);
-    return monthsEndingAt(`${year}-12`, 12).reduce(
-      (acc, m) => {
-        const t = summarizeMonth(m, reports, sentReports).totals;
-        return { hours: acc.hours + t.hours, rvs: acc.rvs + t.returnVisits, days: acc.days + t.attendanceCount };
-      },
-      { hours: 0, rvs: 0, days: 0 },
-    );
-  }, [reports, sentReports, selectedMonth]);
+  const year = month.slice(0, 4);
+  const yearTotals = useMemo(
+    () =>
+      monthsEndingAt(`${year}-12`, 12).reduce(
+        (acc, m) => {
+          const s = summarizeMonth(m, reports, sentReports);
+          const t = s.totals;
+          return {
+            hours: acc.hours + t.hours,
+            rvs: acc.rvs + t.returnVisits,
+            days: acc.days + t.attendanceCount,
+            pubs: acc.pubs + t.publications,
+            monthsSent: acc.monthsSent + (s.sent ? 1 : 0),
+          };
+        },
+        { hours: 0, rvs: 0, days: 0, pubs: 0, monthsSent: 0 },
+      ),
+    [reports, sentReports, year],
+  );
 
-  const stats = [
-    pioneer ? { label: 'Hours', value: totals.hours } : { label: 'Days in ministry', value: totals.attendanceCount },
-    { label: 'Bible studies', value: totals.bibleStudies },
-    { label: 'Return visits', value: totals.returnVisits },
-    pioneer ? { label: 'Publications', value: totals.publications } : { label: 'Days logged', value: summary.logCount },
+  const kpis = [
+    pioneer
+      ? { label: 'Hours', icon: Clock, value: totals.hours, before: prev.hours }
+      : { label: 'Days in ministry', icon: CalendarDays, value: totals.attendanceCount, before: prev.attendanceCount },
+    { label: 'Return visits', icon: Users, value: totals.returnVisits, before: prev.returnVisits },
+    { label: 'Bible studies', icon: BookOpen, value: totals.bibleStudies, before: prev.bibleStudies },
+    pioneer
+      ? { label: 'Publications', icon: FileText, value: totals.publications, before: prev.publications }
+      : { label: 'Days logged', icon: CheckCircle2, value: summary.logCount, before: summarizeMonth(prevMonth, reports, sentReports).logCount },
   ];
 
   const exportPdf = () =>
     downloadReportPdf({
       name: user?.name || '',
       role: user?.role,
-      month: selectedMonth,
+      month,
       totals,
-      logs: logsForMonth(reports, selectedMonth),
+      logs: logsForMonth(reports, month),
       status: sent ? 'Sent' : isPast ? 'Not sent yet' : 'In progress',
     }).catch(err => setError(`Couldn't create the PDF: ${(err as Error).message}`));
 
@@ -83,156 +116,173 @@ export default function AnalysisPage() {
     }
   };
 
+  const nothingYet = !reports.length && !sentReports.length;
+
   return (
-    <LayoutWrapper>
-      <div style={{ maxWidth: '1200px', margin: '0 auto' }}>
-        <header style={{ marginBottom: '32px', display: 'flex', flexWrap: 'wrap', gap: '16px', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div>
-            <h2 style={{ fontSize: '2rem', display: 'flex', alignItems: 'center', gap: '12px' }}>
-              <BarChart3 size={32} color="var(--primary)" /> Ministry Analysis
-            </h2>
-            <p style={{ color: 'var(--text-muted)' }}>Trends and summaries of your field service.</p>
-          </div>
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-            <button
-              onClick={() => setIsPickerOpen(true)}
-              style={{ padding: '10px 20px', borderRadius: '12px', border: '1px solid var(--border)', fontWeight: 600, backgroundColor: 'white', color: 'var(--primary)', display: 'flex', alignItems: 'center', gap: '8px' }}
-            >
-              <Calendar size={18} /> {monthLabel(selectedMonth)}
+    <div className="page page-wide">
+      <PageHeader
+        title="Insights"
+        subtitle="How your ministry is going, month by month."
+        actions={
+          <>
+            <MonthSwitcher month={month} onChange={setMonth} />
+            <button type="button" className="btn btn-secondary" onClick={exportPdf} disabled={summary.source === 'none'}>
+              <FileDown size={18} /> PDF
             </button>
-            <button onClick={exportPdf} className="btn btn-primary">
-              <Download size={18} /> Export PDF
-            </button>
-          </div>
-        </header>
+          </>
+        }
+      />
 
-        {isPickerOpen && <MonthPicker currentMonth={selectedMonth} onChange={setSelectedMonth} onClose={() => setIsPickerOpen(false)} />}
-        {error && <div className="notice error" style={{ marginBottom: 20 }}>{error}</div>}
+      {error && <Notice tone="error" className="mb-2">{error}</Notice>}
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '24px', marginBottom: '32px' }}>
-          <div className="glass card" style={{ padding: '24px', margin: 0 }}>
-            <h4 style={{ color: 'var(--text-muted)', fontSize: '0.8125rem', marginBottom: '14px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              {monthLabel(selectedMonth)} totals
-            </h4>
-            <div className="grid-responsive-1-1" style={{ gap: 16 }}>
-              {stats.map(s => (
-                <div key={s.label}>
-                  <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{s.label}</p>
-                  <p style={{ fontSize: '1.5rem', fontWeight: 700 }}>{s.value}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="glass card" style={{ padding: '24px', margin: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 16 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-              <div style={{ padding: '8px', borderRadius: '8px', backgroundColor: sent ? '#dcfce7' : 'var(--secondary)', color: sent ? '#166534' : 'var(--primary)' }}>
-                {sent ? <CheckCircle2 size={24} /> : <Clock size={24} />}
-              </div>
-              <div>
-                <p style={{ fontWeight: 600, fontSize: '1.125rem' }}>{sent ? 'Sent' : isPast ? 'Not sent yet' : 'In progress'}</p>
-                <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-                  {sent
-                    ? 'You marked this month’s report as sent.'
-                    : isPast
-                      ? 'Send it to your overseer by email or WhatsApp.'
-                      : 'Send it once the month ends.'}
-                </p>
-              </div>
-            </div>
-            {!sent && summary.source !== 'none' && (
-              <Link href={`/new-report/preview?month=${selectedMonth}`} className={`btn btn-sm ${isPast ? 'btn-primary' : 'btn-ghost'}`} style={{ alignSelf: 'flex-start' }}>
-                <Send size={15} /> Send report
-              </Link>
-            )}
-          </div>
-
-          <div className="glass card" style={{ padding: '24px', margin: 0 }}>
-            <h4 style={{ color: 'var(--text-muted)', fontSize: '0.8125rem', marginBottom: '14px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              {selectedMonth.slice(0, 4)} so far
-            </h4>
-            <div className="grid-responsive-1-1" style={{ gap: 16 }}>
-              {pioneer && (
-                <div>
-                  <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Hours</p>
-                  <p style={{ fontSize: '1.5rem', fontWeight: 700 }}>{Math.round(yearTotals.hours * 100) / 100}</p>
-                </div>
-              )}
-              <div>
-                <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Days in ministry</p>
-                <p style={{ fontSize: '1.5rem', fontWeight: 700 }}>{yearTotals.days}</p>
-              </div>
-              <div>
-                <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Return visits</p>
-                <p style={{ fontSize: '1.5rem', fontWeight: 700 }}>{yearTotals.rvs}</p>
-              </div>
-            </div>
-          </div>
+      {nothingYet ? (
+        <div className="card">
+          <EmptyState icon={<BarChart3 size={26} />} title="No activity yet" action={<Link href="/new-report" className="btn btn-primary">Log your first day</Link>}>
+            Once you start logging, your trends and totals appear here.
+          </EmptyState>
         </div>
-
-        <div className="grid-responsive-2-1" style={{ gap: '24px', marginBottom: '32px' }}>
-          <div className="glass card" style={{ padding: '28px', margin: 0 }}>
-            <h3 style={{ fontSize: '1.25rem', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <TrendingUp size={20} color="var(--primary)" /> 6-month trends
-            </h3>
-            <div style={{ height: '300px', width: '100%' }}>
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={trendsData}>
-                  <defs>
-                    <linearGradient id="colorMain" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#8b5cf6" stopOpacity={0.3} />
-                      <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                  <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#9ca3af' }} />
-                  <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#9ca3af' }} allowDecimals={false} width={32} />
-                  <Tooltip contentStyle={tooltipStyle} />
-                  <Legend verticalAlign="top" align="right" iconType="circle" />
-                  {pioneer ? (
-                    <Area type="monotone" name="Hours" dataKey="hours" stroke="#8b5cf6" strokeWidth={3} fill="url(#colorMain)" />
-                  ) : (
-                    <Area type="monotone" name="Days" dataKey="days" stroke="#8b5cf6" strokeWidth={3} fill="url(#colorMain)" />
-                  )}
-                  <Area type="monotone" name="Return visits" dataKey="rvs" stroke="#a78bfa" strokeWidth={3} fillOpacity={0} />
-                  <Area type="monotone" name="Studies" dataKey="studies" stroke="#c084fc" strokeWidth={2} strokeDasharray="4 4" fillOpacity={0} />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
+      ) : (
+        <div className="stack-lg">
+          <div className="kpi-grid">
+            {kpis.map(k => (
+              <div key={k.label} className="card card-pad kpi">
+                <span className="stat-label">
+                  <k.icon size={14} /> {k.label}
+                </span>
+                <div className="stat-value" style={{ fontSize: '1.875rem' }}>{k.value}</div>
+                <Delta now={k.value} before={k.before} label={monthShort(prevMonth)} />
+              </div>
+            ))}
           </div>
 
-          <div className="glass card" style={{ padding: '28px', margin: 0 }}>
-            <h3 style={{ fontSize: '1.25rem', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <PieChart size={20} color="var(--primary)" /> Daily activity
-            </h3>
-            <div style={{ height: '300px', width: '100%' }}>
-              {dailyData.length ? (
+          <div className="split">
+            <section className="card card-pad" aria-labelledby="trend-heading">
+              <div className="card-header">
+                <h2 id="trend-heading" className="card-title">
+                  <TrendingUp size={18} /> Last 6 months
+                </h2>
+              </div>
+              <div style={{ height: 280 }}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={dailyData}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                    <XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#9ca3af' }} />
-                    <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#9ca3af' }} allowDecimals={false} width={28} />
-                    <Tooltip cursor={{ fill: 'var(--secondary)' }} contentStyle={tooltipStyle} />
-                    {pioneer && <Bar name="Hours" dataKey="hours" fill="#8b5cf6" radius={[4, 4, 0, 0]} />}
-                    <Bar name="Return visits" dataKey="rvs" fill="#a78bfa" radius={[4, 4, 0, 0]} />
-                    {!pioneer && <Bar name="Studies" dataKey="studies" fill="#c084fc" radius={[4, 4, 0, 0]} />}
+                  <AreaChart data={trend} margin={{ top: 4, right: 8, left: -8, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="var(--chart-1)" stopOpacity={0.35} />
+                        <stop offset="100%" stopColor="var(--chart-1)" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--chart-grid)" />
+                    <XAxis dataKey="name" axisLine={false} tickLine={false} tick={axisTick} />
+                    <YAxis axisLine={false} tickLine={false} tick={axisTick} allowDecimals={false} width={36} />
+                    <Tooltip contentStyle={tooltipStyle} cursor={{ stroke: 'var(--border-strong)' }} />
+                    <Legend verticalAlign="top" align="right" iconType="circle" wrapperStyle={{ fontSize: 12, paddingBottom: 8 }} />
+                    {pioneer ? (
+                      <Area type="monotone" name="Hours" dataKey="hours" stroke="var(--chart-1)" strokeWidth={2.5} fill="url(#trendFill)" />
+                    ) : (
+                      <Area type="monotone" name="Days" dataKey="days" stroke="var(--chart-1)" strokeWidth={2.5} fill="url(#trendFill)" />
+                    )}
+                    <Area type="monotone" name="Return visits" dataKey="rvs" stroke="var(--chart-2)" strokeWidth={2} fillOpacity={0} />
+                    <Area type="monotone" name="Studies" dataKey="studies" stroke="var(--chart-3)" strokeWidth={2} strokeDasharray="4 4" fillOpacity={0} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </section>
+
+            <section className="card card-pad stack" aria-labelledby="status-heading">
+              <div>
+                <h2 id="status-heading" className="card-title">
+                  {sent ? <CheckCircle2 size={18} /> : <Clock size={18} />} {monthLabel(month)}
+                </h2>
+                <p className="card-subtitle">
+                  {sent
+                    ? 'Report sent to your overseer.'
+                    : summary.source === 'none'
+                      ? 'Nothing logged this month.'
+                      : isPast
+                        ? 'Not sent yet. Review it and send it to your overseer.'
+                        : 'In progress. Send it once the month ends.'}
+                </p>
+                {!sent && summary.source !== 'none' && (
+                  <Link href={`/new-report/preview?month=${month}`} className={`btn btn-sm mt-2 ${isPast ? 'btn-primary' : 'btn-secondary'}`}>
+                    <Send size={15} /> {isPast ? 'Review & send' : 'Preview report'}
+                  </Link>
+                )}
+              </div>
+              <hr className="divider" style={{ margin: 0 }} />
+              <div>
+                <h3 className="card-title" style={{ fontSize: '1rem' }}>{year} so far</h3>
+                <div className="stat-grid mt-1" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
+                  {pioneer && (
+                    <div className="stat">
+                      <span className="stat-label">Hours</span>
+                      <div className="stat-value">{Math.round(yearTotals.hours * 100) / 100}</div>
+                    </div>
+                  )}
+                  <div className="stat">
+                    <span className="stat-label">Days in ministry</span>
+                    <div className="stat-value">{yearTotals.days}</div>
+                  </div>
+                  <div className="stat">
+                    <span className="stat-label">Return visits</span>
+                    <div className="stat-value">{yearTotals.rvs}</div>
+                  </div>
+                  <div className="stat">
+                    <span className="stat-label">Reports sent</span>
+                    <div className="stat-value">{yearTotals.monthsSent}</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <section className="card card-pad" aria-labelledby="daily-heading">
+            <div className="card-header">
+              <h2 id="daily-heading" className="card-title">
+                <BarChart3 size={18} /> Day by day in {monthLabel(month)}
+              </h2>
+            </div>
+            {daily.length ? (
+              <div style={{ height: 260 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={daily} margin={{ top: 4, right: 8, left: -8, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--chart-grid)" />
+                    <XAxis dataKey="day" axisLine={false} tickLine={false} tick={axisTick} />
+                    <YAxis axisLine={false} tickLine={false} tick={axisTick} allowDecimals={false} width={36} />
+                    <Tooltip cursor={{ fill: 'var(--primary-soft)' }} contentStyle={tooltipStyle} labelFormatter={d => `Day ${d}`} />
+                    <Legend verticalAlign="top" align="right" iconType="circle" wrapperStyle={{ fontSize: 12, paddingBottom: 8 }} />
+                    {pioneer && <Bar name="Hours" dataKey="hours" fill="var(--chart-1)" radius={[6, 6, 0, 0]} maxBarSize={28} />}
+                    <Bar name="Return visits" dataKey="rvs" fill="var(--chart-2)" radius={[6, 6, 0, 0]} maxBarSize={28} />
+                    <Bar name="Studies" dataKey="studies" fill="var(--chart-3)" radius={[6, 6, 0, 0]} maxBarSize={28} />
                   </BarChart>
                 </ResponsiveContainer>
-              ) : (
-                <p className="empty-state" style={{ paddingTop: 110 }}>No daily logs this month.</p>
-              )}
-            </div>
-          </div>
-        </div>
+              </div>
+            ) : (
+              <p className="empty-state">{summary.source === 'sent' ? 'This month was sent as totals, without daily logs.' : 'No daily logs this month.'}</p>
+            )}
+          </section>
 
-        <div className="card" style={{ backgroundColor: 'var(--secondary)', border: '1px dashed var(--primary)', textAlign: 'center', padding: '36px' }}>
-          <p style={{ fontWeight: 600, fontSize: '1.125rem', marginBottom: '8px' }}>Need a deeper dive?</p>
-          <p style={{ color: 'var(--text-muted)', marginBottom: '20px' }}>Download every daily log and monthly total as a CSV file for spreadsheets.</p>
-          <button className="btn btn-outline" style={{ margin: '0 auto' }} onClick={exportCsv} disabled={!reports.length && !sentReports.length}>
-            <FileSpreadsheet size={18} /> Download CSV history
-          </button>
+          <section className="card card-pad row row-wrap" style={{ gap: 16 }}>
+            <span className="empty-icon" style={{ margin: 0 }}>
+              <FileSpreadsheet size={24} />
+            </span>
+            <div className="grow" style={{ flexBasis: 240 }}>
+              <h2 className="card-title">Download your history</h2>
+              <p className="card-subtitle">Every daily log and monthly total as a CSV file, for spreadsheets or your own records.</p>
+            </div>
+            <button type="button" className="btn btn-secondary" onClick={exportCsv}>
+              <FileSpreadsheet size={18} /> Download CSV
+            </button>
+          </section>
         </div>
-      </div>
-    </LayoutWrapper>
+      )}
+    </div>
+  );
+}
+
+export default function AnalysisPage() {
+  return (
+    <AppShell>
+      <Insights />
+    </AppShell>
   );
 }

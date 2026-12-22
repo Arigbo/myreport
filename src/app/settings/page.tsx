@@ -1,13 +1,19 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { AlertCircle, Calendar, CalendarPlus, Check, MapPin, Shield, User, Users, X } from "lucide-react";
-import LayoutWrapper from "@/components/LayoutWrapper";
+import React, { useEffect, useMemo, useState } from "react";
+import { sendPasswordResetEmail } from "firebase/auth";
+import { CalendarDays, CalendarPlus, KeyRound, LogOut, MapPin, Shield, User, Users } from "lucide-react";
+import AppShell from "@/components/shell/AppShell";
+import PageHeader from "@/components/ui/PageHeader";
+import Notice from "@/components/ui/Notice";
+import { useToast } from "@/components/ui/Toast";
+import { DayChips, RolePicker, ScheduleEditor } from "@/components/ProfileFields";
 import { useApp, type Role } from "@/context/AppContext";
+import { auth, signOutAndClear } from "@/lib/firebase";
 import { buildScheduleIcs } from "@/lib/calendar";
 import { downloadBlob } from "@/lib/reportShare";
-
-const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+import { authErrorMessage } from "@/lib/authErrors";
+import { isEmail } from "@/lib/validation";
 
 interface FormState {
   name: string;
@@ -19,240 +25,225 @@ interface FormState {
   preferredDays: string[];
 }
 
-const divider = <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "36px 0" }} />;
-const sectionTitle = { fontSize: "1.25rem", marginBottom: "20px", display: "flex", alignItems: "center", gap: "10px" } as const;
+const EMPTY: FormState = {
+  name: "",
+  role: "baptised",
+  overseerName: "",
+  overseerEmail: "",
+  overseerPhone: "",
+  congregationSchedule: [],
+  preferredDays: [],
+};
 
-export default function Settings() {
-  const { user, updateUser } = useApp();
-  const [formData, setFormData] = useState<FormState>({
-    name: "",
-    role: "baptised",
-    overseerName: "",
-    overseerEmail: "",
-    overseerPhone: "",
-    congregationSchedule: [],
-    preferredDays: [],
-  });
+const fromProfile = (user: ReturnType<typeof useApp>["user"]): FormState => ({
+  name: user?.name || "",
+  role: user?.role || "baptised",
+  overseerName: user?.overseerName || "",
+  overseerEmail: user?.overseerEmail || "",
+  overseerPhone: user?.overseerPhone || "",
+  congregationSchedule: user?.congregationSchedule || [],
+  preferredDays: user?.preferredDays || [],
+});
+
+function SettingsForm() {
+  const { user, fbUser, updateUser } = useApp();
+  const toast = useToast();
+  const [form, setForm] = useState<FormState>(EMPTY);
+  const [saved, setSaved] = useState<FormState>(EMPTY);
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
-  const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [resetState, setResetState] = useState<"idle" | "sending" | "sent">("idle");
 
   // Fill the form once the profile arrives (not on every live update, so typing isn't overwritten).
   useEffect(() => {
-    if (!user || loadedFor === (user.email ?? "")) return;
-    setFormData({
-      name: user.name || "",
-      role: user.role || "baptised",
-      overseerName: user.overseerName || "",
-      overseerEmail: user.overseerEmail || "",
-      overseerPhone: user.overseerPhone || "",
-      congregationSchedule: user.congregationSchedule || [],
-      preferredDays: user.preferredDays || [],
-    });
-    setLoadedFor(user.email ?? "");
-  }, [user, loadedFor]);
+    const key = fbUser?.uid;
+    if (!user || !key || loadedFor === key) return;
+    const initial = fromProfile(user);
+    setForm(initial);
+    setSaved(initial);
+    setLoadedFor(key);
+  }, [user, fbUser, loadedFor]);
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-    const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
-    setStatus("idle");
+  const dirty = useMemo(() => JSON.stringify(form) !== JSON.stringify(saved), [form, saved]);
+
+  // Warn before leaving with unsaved changes.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
+    setForm(prev => ({ ...prev, [key]: value }));
+    setError("");
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-    if (!formData.name.trim()) return setError("Enter your name.");
-    if (formData.overseerEmail && !/^\S+@\S+\.\S+$/.test(formData.overseerEmail.trim())) {
+    if (!form.name.trim()) return setError("Enter your name.");
+    if (form.overseerEmail.trim() && !isEmail(form.overseerEmail.trim())) {
       return setError("The overseer's email address doesn't look right.");
     }
-    setStatus("saving");
+    const clean: FormState = {
+      ...form,
+      name: form.name.trim(),
+      overseerName: form.overseerName.trim(),
+      overseerEmail: form.overseerEmail.trim(),
+      overseerPhone: form.overseerPhone.trim(),
+    };
+    setSaving(true);
     try {
-      await updateUser({
-        ...formData,
-        name: formData.name.trim(),
-        overseerName: formData.overseerName.trim(),
-        overseerEmail: formData.overseerEmail.trim(),
-        overseerPhone: formData.overseerPhone.trim(),
-      });
-      setStatus("saved");
-      window.setTimeout(() => setStatus("idle"), 3000);
+      await updateUser(clean);
+      setForm(clean);
+      setSaved(clean);
+      toast("Settings saved");
     } catch (err) {
       setError(`Couldn't save: ${(err as Error).message}`);
-      setStatus("idle");
+    } finally {
+      setSaving(false);
     }
-  };
-
-  const updateSchedule = (day: string, startTime: string) => {
-    setStatus("idle");
-    setFormData((prev) => {
-      const schedule = prev.congregationSchedule.filter((s) => s.day !== day);
-      return { ...prev, congregationSchedule: startTime ? [...schedule, { day, startTime }] : schedule };
-    });
-  };
-
-  const togglePreferredDay = (day: string) => {
-    setStatus("idle");
-    setFormData((prev) => ({
-      ...prev,
-      preferredDays: prev.preferredDays.includes(day) ? prev.preferredDays.filter((d) => d !== day) : [...prev.preferredDays, day],
-    }));
   };
 
   const addToCalendar = () => {
-    const ics = buildScheduleIcs(formData.congregationSchedule);
+    const ics = buildScheduleIcs(form.congregationSchedule);
     downloadBlob(new Blob([ics], { type: "text/calendar;charset=utf-8" }), "field-service-schedule.ics");
   };
 
+  const sendReset = async () => {
+    if (!fbUser?.email) return;
+    setResetState("sending");
+    try {
+      await sendPasswordResetEmail(auth, fbUser.email);
+      setResetState("sent");
+    } catch (err) {
+      setResetState("idle");
+      toast(authErrorMessage(err), "error");
+    }
+  };
+
+  const handleSignOut = () => {
+    signOutAndClear().catch(err => toast(`Couldn't sign out: ${(err as Error).message}`, "error"));
+  };
+
   return (
-    <LayoutWrapper>
-      <div style={{ maxWidth: "800px", margin: "0 auto" }}>
-        <header style={{ marginBottom: "32px" }}>
-          <h2 style={{ fontSize: "1.75rem" }}>Account Settings</h2>
-          <p style={{ color: "var(--text-muted)" }}>Your role, your group overseer, and your congregation&apos;s schedule.</p>
-        </header>
+    <div className="page page-narrow" style={{ maxWidth: 760 }}>
+      <PageHeader title="Settings" subtitle="Your role, your group overseer and your congregation's schedule." />
 
-        <form onSubmit={handleSubmit} className="glass card" style={{ padding: "36px" }} noValidate>
-          <section>
-            <h3 style={sectionTitle}>
-              <User size={20} color="var(--primary)" /> Personal information
-            </h3>
-            <div className="form-group">
-              <label htmlFor="name">Your full name</label>
-              <input id="name" type="text" name="name" value={formData.name} onChange={handleChange} placeholder="Enter your name" />
+      <form onSubmit={handleSubmit} className="stack" noValidate>
+        <section className="card card-pad-lg" aria-labelledby="profile-heading">
+          <h2 id="profile-heading" className="card-title mb-3">
+            <User size={18} /> Profile
+          </h2>
+          <div className="field">
+            <label htmlFor="name">Your full name</label>
+            <input id="name" maxLength={200} value={form.name} onChange={e => set("name", e.target.value)} placeholder="Enter your name" autoComplete="name" />
+          </div>
+          <div className="field">
+            <span className="label">Publisher role</span>
+            <RolePicker value={form.role} onChange={role => set("role", role)} />
+          </div>
+        </section>
+
+        <section id="overseer" className="card card-pad-lg" aria-labelledby="overseer-heading" style={{ scrollMarginTop: 90 }}>
+          <h2 id="overseer-heading" className="card-title">
+            <Users size={18} /> Group overseer
+          </h2>
+          <p className="card-subtitle mb-3">When you send your monthly report, MyReport opens your email or WhatsApp with these details filled in.</p>
+          <div className="field">
+            <label htmlFor="overseerName">Name</label>
+            <input id="overseerName" maxLength={200} value={form.overseerName} onChange={e => set("overseerName", e.target.value)} placeholder="e.g. Brother Adeyemi" />
+          </div>
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="overseerEmail">Email</label>
+              <input id="overseerEmail" type="email" inputMode="email" value={form.overseerEmail} onChange={e => set("overseerEmail", e.target.value)} placeholder="overseer@example.com" />
             </div>
-            <div className="form-group">
-              <label htmlFor="role">Publisher role</label>
-              <select id="role" name="role" value={formData.role} onChange={handleChange} style={{ padding: "12px" }}>
-                <option value="baptised">Publisher</option>
-                <option value="auxiliary">Auxiliary pioneer</option>
-                <option value="regular">Regular pioneer</option>
-                <option value="special">Special pioneer</option>
-              </select>
-              <p className="field-hint">Pioneers also report hours and publications.</p>
+            <div className="field">
+              <label htmlFor="overseerPhone">WhatsApp number</label>
+              <input id="overseerPhone" type="tel" inputMode="tel" value={form.overseerPhone} onChange={e => set("overseerPhone", e.target.value)} placeholder="+234 801 234 5678" maxLength={40} />
             </div>
-          </section>
+          </div>
+          <p className="hint">Include the country code in the WhatsApp number.</p>
+        </section>
 
-          {divider}
+        <section className="card card-pad-lg" aria-labelledby="schedule-heading">
+          <h2 id="schedule-heading" className="card-title">
+            <MapPin size={18} /> Meetings for field service
+          </h2>
+          <p className="card-subtitle mb-2">Set the start time for each day your congregation meets.</p>
+          <ScheduleEditor schedule={form.congregationSchedule} onChange={s => set("congregationSchedule", s)} />
 
-          <section>
-            <h3 style={sectionTitle}>
-              <Users size={20} color="var(--primary)" /> Group overseer
-            </h3>
-            <p style={{ fontSize: "0.875rem", color: "var(--text-muted)", marginTop: -8, marginBottom: 18 }}>
-              When you send your monthly report, MyReport opens your email or WhatsApp with these details filled in.
-            </p>
-            <div className="form-group">
-              <label htmlFor="overseerName">Name</label>
-              <input id="overseerName" type="text" name="overseerName" value={formData.overseerName} onChange={handleChange} placeholder="Brother…" />
-            </div>
-            <div className="grid-responsive-1-1" style={{ gap: 16, marginTop: 18 }}>
-              <div className="form-group" style={{ margin: 0 }}>
-                <label htmlFor="overseerEmail">Email</label>
-                <input id="overseerEmail" type="email" name="overseerEmail" value={formData.overseerEmail} onChange={handleChange} placeholder="overseer@example.com" />
-              </div>
-              <div className="form-group" style={{ margin: 0 }}>
-                <label htmlFor="overseerPhone">WhatsApp number</label>
-                <input id="overseerPhone" type="tel" name="overseerPhone" value={formData.overseerPhone} onChange={handleChange} placeholder="+234 801 234 5678" />
-              </div>
-            </div>
-            <p className="field-hint">Include the country code in the WhatsApp number.</p>
-          </section>
+          <div className="field mt-3">
+            <span className="label row" style={{ gap: 6 }}>
+              <CalendarDays size={16} /> Days you like to go
+            </span>
+            <DayChips value={form.preferredDays} onChange={d => set("preferredDays", d)} label="Days you like to go" />
+          </div>
 
-          {divider}
-
-          <section>
-            <h3 style={sectionTitle}>
-              <MapPin size={20} color="var(--primary)" /> Congregation field service
-            </h3>
-            <div style={{ border: "1px solid var(--border)", borderRadius: "12px", padding: "4px 14px", marginBottom: 20 }}>
-              {DAYS.map((day, i) => {
-                const daySchedule = formData.congregationSchedule.find((s) => s.day === day);
-                return (
-                  <div key={day} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 0", borderTop: i ? "1px solid var(--border)" : "none" }}>
-                    <label htmlFor={`time-${day}`} style={{ fontSize: "0.9375rem", margin: 0, fontWeight: 500 }}>{day}</label>
-                    <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                      <input
-                        id={`time-${day}`}
-                        type="time"
-                        value={daySchedule?.startTime || ""}
-                        onChange={(e) => updateSchedule(day, e.target.value)}
-                        style={{ width: "auto", padding: "6px 10px", borderRadius: "8px", fontSize: "0.875rem" }}
-                      />
-                      {daySchedule?.startTime && (
-                        <button type="button" className="icon-btn" onClick={() => updateSchedule(day, "")} aria-label={`Clear ${day}`}>
-                          <X size={14} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="form-group">
-              <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <Calendar size={16} /> Days you like to go
-              </label>
-              <div className="chip-row">
-                {DAYS.map((day) => (
-                  <button key={day} type="button" onClick={() => togglePreferredDay(day)} className={`chip${formData.preferredDays.includes(day) ? " selected" : ""}`}>
-                    {day}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
-
-          {divider}
-
-          <section>
-            <h3 style={sectionTitle}>
-              <CalendarPlus size={20} color="var(--primary)" /> Reminders
-            </h3>
-            <div style={{ backgroundColor: "var(--secondary)", padding: "20px 22px", borderRadius: "16px", display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
-              <div style={{ flex: 1, minWidth: 220 }}>
-                <p style={{ fontWeight: 600, marginBottom: "4px" }}>Add field service to your calendar</p>
-                <p style={{ fontSize: "0.875rem", color: "var(--text-muted)" }}>
-                  Your phone&apos;s calendar reminds you an hour before each meeting for field service. It&apos;s free and works even when MyReport is closed.
-                </p>
-              </div>
-              <button type="button" className="btn btn-outline" onClick={addToCalendar} disabled={!formData.congregationSchedule.length}>
-                <CalendarPlus size={18} /> Add to calendar
+          <Notice
+            tone="brand"
+            icon={<CalendarPlus size={18} />}
+            title="Get reminders in your calendar"
+            className="mt-2"
+            actions={
+              <button type="button" className="btn btn-secondary btn-sm" onClick={addToCalendar} disabled={!form.congregationSchedule.length}>
+                <CalendarPlus size={16} /> Add to calendar
               </button>
-            </div>
-            {!formData.congregationSchedule.length && <p className="field-hint">Set at least one day and time above first.</p>}
-          </section>
+            }
+          >
+            {form.congregationSchedule.length
+              ? "Your phone's calendar reminds you an hour before each meeting, even when MyReport is closed."
+              : "Set at least one day and time above, then add them to your phone's calendar."}
+          </Notice>
+        </section>
 
-          {error && (
-            <div className="notice error" style={{ marginTop: 28 }}>
-              <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} /> <span>{error}</span>
-            </div>
-          )}
+        {error && <Notice tone="error">{error}</Notice>}
 
-          <div style={{ display: "flex", alignItems: "center", gap: "16px", marginTop: 32, flexWrap: "wrap" }}>
-            <button type="submit" className="btn btn-primary" style={{ padding: "12px 32px" }} disabled={status === "saving"}>
-              {status === "saving" ? "Saving…" : "Save settings"}
-            </button>
-            {status === "saved" && (
-              <span className="animate-fade" style={{ color: "#10b981", display: "flex", alignItems: "center", gap: "8px", fontWeight: 600 }}>
-                <Check size={20} /> Saved
-              </span>
-            )}
-          </div>
-        </form>
-
-        <div className="card" style={{ marginTop: "24px", backgroundColor: "#f5f3ff", border: "1px solid #ddd6fe" }}>
-          <div style={{ display: "flex", gap: "16px" }}>
-            <Shield size={24} color="var(--primary)" style={{ flexShrink: 0 }} />
-            <div>
-              <h4 style={{ color: "#5b21b6", marginBottom: "4px" }}>Your data</h4>
-              <p style={{ fontSize: "0.875rem", color: "#6d28d9" }}>
-                Your reports and students are stored in your own private account. Nothing is shared with anyone until you send a report yourself.
-              </p>
-            </div>
-          </div>
+        <div className={`form-actions${dirty ? " form-actions-sticky" : ""}`}>
+          {dirty && <span className="text-sm muted grow">Unsaved changes</span>}
+          <button type="button" className="btn btn-secondary" disabled={!dirty || saving} onClick={() => setForm(saved)}>
+            Discard
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={saving || !dirty} style={{ minWidth: 150 }}>
+            {saving && <span className="spinner spinner-sm" style={{ borderTopColor: "#fff" }} />}
+            {saving ? "Saving…" : "Save changes"}
+          </button>
         </div>
-      </div>
-    </LayoutWrapper>
+      </form>
+
+      <section className="card card-pad-lg mt-3" aria-labelledby="account-heading">
+        <h2 id="account-heading" className="card-title mb-2">
+          <KeyRound size={18} /> Account
+        </h2>
+        <div className="row row-wrap" style={{ gap: 12 }}>
+          <div className="grow" style={{ flexBasis: 220, minWidth: 0 }}>
+            <p className="text-sm muted">Signed in as</p>
+            <p className="strong" style={{ overflowWrap: "anywhere" }}>{fbUser?.email}</p>
+          </div>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={sendReset} disabled={resetState !== "idle"}>
+            {resetState === "sent" ? "Reset email sent" : resetState === "sending" ? "Sending…" : "Change password"}
+          </button>
+          <button type="button" className="btn btn-danger-ghost btn-sm" onClick={handleSignOut}>
+            <LogOut size={16} /> Sign out
+          </button>
+        </div>
+        {resetState === "sent" && <p className="hint mt-1">Check your inbox for a link to choose a new password.</p>}
+      </section>
+
+      <Notice tone="info" icon={<Shield size={18} />} title="Your data" className="mt-3">
+        Your reports and students are stored in your own private account, and your report numbers are encrypted. Nothing is shared until you send a report yourself.
+      </Notice>
+    </div>
+  );
+}
+
+export default function SettingsPage() {
+  return (
+    <AppShell>
+      <SettingsForm />
+    </AppShell>
   );
 }

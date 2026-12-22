@@ -1,35 +1,293 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Every document belongs to exactly one signed-in user. Nothing is shared between users,
+// and nothing is readable without signing in. There are no admin roles: "role" on a
+// profile is the publisher's service role, a label only, and grants no access.
+//
+// Report numbers are encrypted on the device (src/lib/encryption.ts), so those fields
+// hold either an encrypted string or, on documents written before encryption, the plain
+// number / boolean / map.
+//
+// Documents written by older versions of the app can carry fields not listed here
+// (for example notificationsEnabled or fcmToken on profiles). Updates keep them as they
+// are but may not change them, and new documents may not add them.
+//
+// Collection: users
+// Document ID: the owner's Firebase Auth UID
+// Fields:
+//   - name: string (required, <= 200 chars; "" until set)
+//   - role: string (required, one of baptised | auxiliary | regular | special)
+//   - email: string (required, <= 320 chars, must match the sign-in email when written)
+//   - overseerName: string (optional, <= 200 chars)
+//   - overseerEmail: string (optional, "" or an email address, <= 320 chars)
+//   - overseerPhone: string (optional, <= 40 chars)
+//   - congregationSchedule: list of {day, startTime} maps (optional, <= 14 items)
+//   - preferredDays: list of weekday names (optional, <= 7 items)
+//   - createdAt: string, ISO time (optional, <= 40 chars, written once at sign-up)
+//
+// Collection: reports (one daily log)
+// Document ID: auto
+// Fields:
+//   - userId: string (required, immutable) - the owner's UID
+//   - date: string "YYYY-MM-DD" (required, immutable)
+//   - createdAt: timestamp (required on create, immutable) - server time
+//   - attendance: bool, or encrypted string (required)
+//   - hours, returnVisits, bibleStudies, publications, attendanceCount:
+//       number 0..100000, or encrypted string <= 500 chars (optional)
+//   - attendanceDates: string <= 5000 chars (optional)
+//   - studentStudyCounts: map <= 300 entries, or encrypted string <= 30000 chars (optional)
+//   A log can't be created, changed or deleted while its month is marked as sent
+//   (sent_reports/{uid}_{YYYY-MM} exists). Reopening the month deletes that document.
+//
+// Collection: bible_students
+// Document ID: auto
+// Fields:
+//   - userId: string (required, immutable) - the owner's UID
+//   - name: string (required, 1..200 chars)
+//   - createdAt: timestamp (required on create, immutable) - server time
+//   - meetingDays: list of weekday names, "Flexible" or legacy "Custom" (optional, <= 8 items)
+//   - phoneNumber: string (optional, <= 40 chars)
+//   - isWhatsApp: bool (optional)
+//   - sessions: list of study maps (optional, <= 1000 items). Rules can't loop over list
+//       items, so only the count is checked; the 1 MiB document limit caps the rest.
+//
+// Collection: sent_reports (a month marked as sent)
+// Document ID: "{uid}_{YYYY-MM}". Documents from older versions use "{YYYY-MM}" alone;
+//   those can still be read and deleted by their owner, but not written.
+// Fields (the whole document is rewritten each time it is saved):
+//   - userId: string (required) - the owner's UID
+//   - month: string "YYYY-MM" (required, must match the document ID)
+//   - totals: encrypted string (required, <= 30000 chars)
+//   - sentVia: string (required, one of email | whatsapp | copy | pdf | manual)
+//   - status: string (required, "sent")
+//   - sentAt: timestamp (required) - server time
+//   - overseerEmail: string (optional, <= 320 chars)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Allow users to read and write their own profile
+    // =============================================================
+    // Helper Functions
+    // =============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // The signed-in user is the one named by a path segment (users/{userId}).
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // The signed-in user owns the stored document.
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
+    // A new document is created for the signed-in user only.
+    function uidUnchanged() {
+      return request.resource.data.userId == request.auth.uid;
+    }
+
+    // An update keeps the owner.
+    function uidNotModified() {
+      return request.resource.data.userId == resource.data.userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // The fields a write sets: every field on create, only the changed ones on update.
+    function changedKeys() {
+      return resource == null
+        ? request.resource.data.keys().toSet()
+        : request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // An update may only change these fields (and never removes any, so required ones stay).
+    function changesOnly(fields) {
+      return changedKeys().hasOnly(fields) &&
+        request.resource.data.keys().hasAll(resource.data.keys());
+    }
+
+    function isStringUpTo(value, maxLen) {
+      return value is string && value.size() <= maxLen;
+    }
+
+    function isNonEmptyStringUpTo(value, maxLen) {
+      return value is string && value.size() > 0 && value.size() <= maxLen;
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() <= 320 &&
+        email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isDayString(value) {
+      return value is string && value.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isMonthString(value) {
+      return value is string && value.matches('^\\d{4}-\\d{2}$');
+    }
+
+    // A count stored plain (older logs) or encrypted.
+    function isCountValue(value) {
+      return (value is number && value >= 0 && value <= 100000) || isStringUpTo(value, 500);
+    }
+
+    function isFlagValue(value) {
+      return value is bool || isStringUpTo(value, 500);
+    }
+
+    function isStudyCountsValue(value) {
+      return (value is map && value.size() <= 300) || isStringUpTo(value, 30000);
+    }
+
+    function weekdays() {
+      return ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    }
+
+    // Whether the signed-in user has marked a "YYYY-MM-DD" day's month as sent.
+    function isMonthSent(day) {
+      let parts = day.split('-');
+      return exists(/databases/$(database)/documents/sent_reports/$(request.auth.uid + '_' + parts[0] + '-' + parts[1]));
+    }
+
+    // =============================================================
+    // Domain Validators (used by both create and update)
+    // Each checks every field the write sets, so neither a create nor an update
+    // can store a field of the wrong type or size.
+    // =============================================================
+
+    function isValidProfile(data) {
+      let changed = changedKeys();
+      return (!('name' in changed) || isStringUpTo(data.name, 200)) &&
+        (!('role' in changed) || data.role in ['baptised', 'auxiliary', 'regular', 'special']) &&
+        (!('email' in changed) || (isStringUpTo(data.email, 320) && data.email == request.auth.token.email)) &&
+        (!('overseerName' in changed) || isStringUpTo(data.overseerName, 200)) &&
+        (!('overseerEmail' in changed) || data.overseerEmail == '' || isValidEmail(data.overseerEmail)) &&
+        (!('overseerPhone' in changed) || isStringUpTo(data.overseerPhone, 40)) &&
+        (!('congregationSchedule' in changed) || (data.congregationSchedule is list && data.congregationSchedule.size() <= 14)) &&
+        (!('preferredDays' in changed) || (data.preferredDays is list && data.preferredDays.size() <= 7 && data.preferredDays.hasOnly(weekdays()))) &&
+        // Written once, at sign-up.
+        (!('createdAt' in changed) || (isStringUpTo(data.createdAt, 40) && (resource == null || !('createdAt' in resource.data))));
+    }
+
+    function isValidReport(data) {
+      let changed = changedKeys();
+      return isDayString(data.date) &&
+        (!('attendance' in changed) || isFlagValue(data.attendance)) &&
+        (!('hours' in changed) || isCountValue(data.hours)) &&
+        (!('returnVisits' in changed) || isCountValue(data.returnVisits)) &&
+        (!('bibleStudies' in changed) || isCountValue(data.bibleStudies)) &&
+        (!('publications' in changed) || isCountValue(data.publications)) &&
+        (!('attendanceCount' in changed) || isCountValue(data.attendanceCount)) &&
+        (!('attendanceDates' in changed) || isStringUpTo(data.attendanceDates, 5000)) &&
+        (!('studentStudyCounts' in changed) || isStudyCountsValue(data.studentStudyCounts));
+    }
+
+    function isValidStudent(data) {
+      let changed = changedKeys();
+      return (!('name' in changed) || isNonEmptyStringUpTo(data.name, 200)) &&
+        (!('meetingDays' in changed) || (data.meetingDays is list && data.meetingDays.size() <= 8 &&
+          data.meetingDays.hasOnly(weekdays().concat(['Flexible', 'Custom'])))) &&
+        (!('phoneNumber' in changed) || isStringUpTo(data.phoneNumber, 40)) &&
+        (!('isWhatsApp' in changed) || data.isWhatsApp is bool) &&
+        (!('sessions' in changed) || (data.sessions is list && data.sessions.size() <= 1000));
+    }
+
+    function isValidSentReport(data, docId) {
+      return hasOnlyAllowedFields(['userId', 'month', 'totals', 'overseerEmail', 'sentVia', 'status', 'sentAt']) &&
+        hasRequiredFields(['userId', 'month', 'totals', 'sentVia', 'status', 'sentAt']) &&
+        isMonthString(data.month) &&
+        docId == request.auth.uid + '_' + data.month &&
+        isStringUpTo(data.totals, 30000) &&
+        (!('overseerEmail' in data) || isStringUpTo(data.overseerEmail, 320)) &&
+        data.sentVia in ['email', 'whatsapp', 'copy', 'pdf', 'manual'] &&
+        data.status == 'sent' &&
+        data.sentAt == request.time;
+    }
+
+    // =============================================================
+    // Rules
+    // =============================================================
+
+    // Profiles: only the owner can see or change theirs.
     match /users/{userId} {
-      allow get, create, update, delete: if request.auth != null && request.auth.uid == userId;
-      allow list: if request.auth != null && request.auth.uid == userId;
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        hasOnlyAllowedFields(['name', 'role', 'email', 'overseerName', 'overseerEmail', 'overseerPhone',
+                              'congregationSchedule', 'preferredDays', 'createdAt']) &&
+        hasRequiredFields(['name', 'role', 'email']) &&
+        isValidProfile(request.resource.data);
+      allow update: if isOwner(userId) &&
+        changesOnly(['name', 'role', 'email', 'overseerName', 'overseerEmail', 'overseerPhone',
+                     'congregationSchedule', 'preferredDays', 'createdAt']) &&
+        isValidProfile(request.resource.data);
+      allow delete: if isOwner(userId);
     }
-    
-    // Allow users to manage their own reports
+
+    // Daily logs. The app queries them with where('userId', '==', uid).
     match /reports/{reportId} {
-      allow get, delete: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow list: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
-      allow update: if request.auth != null && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid;
+      allow read: if isDocOwner();
+      allow create: if isAuthenticated() &&
+        uidUnchanged() &&
+        hasOnlyAllowedFields(['userId', 'date', 'createdAt', 'attendance', 'hours', 'returnVisits', 'bibleStudies',
+                              'publications', 'attendanceCount', 'attendanceDates', 'studentStudyCounts']) &&
+        hasRequiredFields(['userId', 'date', 'createdAt', 'attendance']) &&
+        request.resource.data.createdAt == request.time &&
+        isValidReport(request.resource.data) &&
+        !isMonthSent(request.resource.data.date);
+      // userId, date and createdAt can't change, so they aren't in the list.
+      allow update: if isDocOwner() &&
+        uidNotModified() &&
+        changesOnly(['attendance', 'hours', 'returnVisits', 'bibleStudies', 'publications', 'attendanceCount',
+                     'attendanceDates', 'studentStudyCounts']) &&
+        isValidReport(request.resource.data) &&
+        !isMonthSent(resource.data.date);
+      allow delete: if isDocOwner() && !isMonthSent(resource.data.date);
     }
-    
-    // Allow users to manage their own bible students
+
+    // Bible students and their study history. Queried with where('userId', '==', uid).
     match /bible_students/{studentId} {
-      allow get, delete: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow list: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
-      allow update: if request.auth != null && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid;
+      allow read: if isDocOwner();
+      allow create: if isAuthenticated() &&
+        uidUnchanged() &&
+        hasOnlyAllowedFields(['userId', 'name', 'createdAt', 'meetingDays', 'phoneNumber', 'isWhatsApp', 'sessions']) &&
+        hasRequiredFields(['userId', 'name', 'createdAt']) &&
+        request.resource.data.createdAt == request.time &&
+        isValidStudent(request.resource.data);
+      allow update: if isDocOwner() &&
+        uidNotModified() &&
+        changesOnly(['name', 'meetingDays', 'phoneNumber', 'isWhatsApp', 'sessions']) &&
+        isValidStudent(request.resource.data);
+      allow delete: if isDocOwner();
     }
-    
-    // Allow users to manage their own sent reports
-    match /sent_reports/{monthId} {
-      allow get, delete: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow list: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
-      allow update: if request.auth != null && resource.data.userId == request.auth.uid;
+
+    // Months marked as sent. Queried with where('userId', '==', uid).
+    // Writing a month's document requires the ID "{your uid}_{month}", so nobody can
+    // create (and so block) another user's month.
+    match /sent_reports/{docId} {
+      allow read: if isDocOwner();
+      allow create: if isAuthenticated() &&
+        uidUnchanged() &&
+        isValidSentReport(request.resource.data, docId);
+      allow update: if isDocOwner() &&
+        uidUnchanged() &&
+        isValidSentReport(request.resource.data, docId);
+      allow delete: if isDocOwner();
     }
   }
 }
