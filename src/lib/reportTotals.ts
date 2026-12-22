@@ -62,10 +62,11 @@ export function summarizeMonth(month: string, reports: ReportEntry[], sentReport
 export const isPioneerRole = (role?: string) => !!role && role !== 'baptised';
 
 /**
- * The hours each kind of pioneer is asked to reach in a month. Publishers don't report hours, and special
- * pioneers have no target here yet, so neither gets one. Change a number here and every page follows.
+ * The hours each kind of pioneer is asked to reach in a month. Publishers don't report hours, so they get no
+ * target. Change a number here and every page follows.
  */
 export const MONTHLY_HOUR_TARGETS: Partial<Record<Role, number>> = {
+  special: 100,
   regular: 50,
   auxiliary: 20,
 };
