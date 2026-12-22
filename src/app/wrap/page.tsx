@@ -8,6 +8,7 @@ import { useApp, type BibleStudent, type ReportEntry } from '@/context/AppContex
 import WrapExperience from './_components/WrapExperience';
 import { availableYears, computeWrap, type SentMonth } from './_lib/computeWrap';
 import { dropDeletedStudents } from '@/lib/reportTotals';
+import { decryptReport, decryptTotals } from '@/lib/encryption';
 import { DEMO_PROFILE, DEMO_STUDENTS, demoReports } from './_lib/demoData';
 import styles from './wrap.module.css';
 
@@ -58,12 +59,15 @@ function WrapRoute() {
         const known = new Set(students.docs.map(d => d.id));
         setData({
           reports: reports.docs.map(d => {
-            const r = { id: d.id, ...d.data() } as ReportEntry;
+            const r = decryptReport({ id: d.id, ...d.data() }, fbUser.uid);
             const cleaned = dropDeletedStudents(r.studentStudyCounts, known);
             return cleaned ? { ...r, studentStudyCounts: cleaned.counts, bibleStudies: cleaned.studied } : r;
           }),
           sent: sent.docs
-            .map(d => d.data() as SentMonth)
+            .map(d => {
+              const s = d.data();
+              return { ...s, totals: decryptTotals(s.totals, fbUser.uid) } as SentMonth;
+            })
             .filter(s => typeof s.month === 'string')
             .map(s => {
               const cleaned = s.totals ? dropDeletedStudents(s.totals.studentStudyCounts, known) : null;

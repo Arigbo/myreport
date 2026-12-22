@@ -29,6 +29,7 @@ import type {
 } from "@/lib/types";
 import { newSessionId } from "@/lib/study";
 import { dropDeletedStudents } from "@/lib/reportTotals";
+import { decryptReport, decryptTotals, encryptReportFields, encryptTotals } from "@/lib/encryption";
 
 export type {
   Role,
@@ -93,7 +94,7 @@ const emptyProfile = (email: string): UserProfile => ({
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
-  /** Logs exactly as stored. */
+  /** Logs as stored (decrypted, but not yet cleaned of deleted students). */
   const [rawReports, setRawReports] = useState<ReportEntry[]>([]);
   const [bibleStudents, setBibleStudents] = useState<BibleStudent[]>([]);
   const [sentReports, setSentReports] = useState<SentReport[]>([]);
@@ -187,7 +188,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         onSnapshot(
           query(collection(db, "reports"), where("userId", "==", uid), orderBy("date", "desc")),
           (snapshot) => {
-            setRawReports(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as ReportEntry));
+            setRawReports(snapshot.docs.map((d) => decryptReport({ id: d.id, ...d.data() }, uid)));
             setReportsLoaded(true);
           },
           (err) => {
@@ -218,7 +219,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           (snapshot) => {
             setSentReports(
               snapshot.docs
-                .map((d) => ({ id: d.id, ...d.data() }) as SentReport)
+                .map((d) => {
+                  const data = d.data();
+                  return { id: d.id, ...data, totals: decryptTotals(data.totals, uid) } as SentReport;
+                })
                 .filter((r) => !!r.month)
                 .sort((a, b) => b.month.localeCompare(a.month)),
             );
@@ -255,6 +259,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // ── Daily logs ────────────────────────────────────────────────────────────
 
+  /** Every change to a stored log goes through here, so its numbers are always written encrypted. */
+  const writeLog = (id: string, changes: Partial<ReportEntry>) =>
+    updateDoc(doc(db, "reports", id), encryptReportFields(changes, requireUser().uid));
+
   const addReport = async (report: Omit<ReportEntry, "id" | "userId" | "createdAt">) => {
     const u = requireUser();
     if (reportsRef.current.some((r) => r.date === report.date)) {
@@ -264,7 +272,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       throw new Error("This month's report has already been sent, so it can't be changed.");
     }
     try {
-      const ref = await addDoc(collection(db, "reports"), { ...report, userId: u.uid, createdAt: serverTimestamp() });
+      const ref = await addDoc(collection(db, "reports"), {
+        ...encryptReportFields(report, u.uid),
+        userId: u.uid,
+        createdAt: serverTimestamp(),
+      });
       return { id: ref.id, userId: u.uid, createdAt: null, ...report } as ReportEntry;
     } catch (err) {
       throw new Error(`Failed to save report: ${(err as Error).message}`);
@@ -277,7 +289,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (existing && isMonthLocked(existing.date)) {
       throw new Error("This month's report has already been sent, so it can't be changed.");
     }
-    await updateDoc(doc(db, "reports", id), report);
+    await writeLog(id, report);
   };
 
   const deleteReport = async (id: string) => {
@@ -328,7 +340,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         .map((r) => {
           const counts = { ...r.studentStudyCounts };
           delete counts[id];
-          return updateDoc(doc(db, "reports", r.id), {
+          return writeLog(r.id, {
             studentStudyCounts: counts,
             bibleStudies: Object.keys(counts).filter((k) => counts[k] > 0).length,
           });
@@ -363,7 +375,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const log = reportsRef.current.find((r) => r.date === date);
     if (log) {
       const counts = { ...(log.studentStudyCounts || {}), [studentId]: Math.max(1, log.studentStudyCounts?.[studentId] || 0) };
-      await updateDoc(doc(db, "reports", log.id), {
+      await writeLog(log.id, {
         studentStudyCounts: counts,
         bibleStudies: Object.keys(counts).length,
         attendance: true,
@@ -411,7 +423,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (log && !isMonthLocked(log.date) && !remaining.some((s) => s.reportId === log.id) && log.studentStudyCounts?.[studentId]) {
       const counts = { ...log.studentStudyCounts };
       delete counts[studentId];
-      await updateDoc(doc(db, "reports", log.id), { studentStudyCounts: counts, bibleStudies: Object.keys(counts).length });
+      await writeLog(log.id, { studentStudyCounts: counts, bibleStudies: Object.keys(counts).length });
     }
   };
 
@@ -448,7 +460,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await setDoc(doc(db, "sent_reports", `${u.uid}_${month}`), {
         userId: u.uid,
         month,
-        totals,
+        totals: encryptTotals(totals, u.uid),
         overseerEmail: user?.overseerEmail || "",
         sentVia: via,
         status: "sent",
