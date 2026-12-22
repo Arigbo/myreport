@@ -52,14 +52,29 @@ jobs:
       - name: Build static site
         run: npm run build
 
-      - name: Check the service-account secret is set
+      # Checks the secret is a whole service-account key file. Prints no part of the key.
+      - name: Check the service-account secret
         env:
           SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MY_REPORT_A6A50 }}
         run: |
-          if [ -z "$SA" ]; then
-            echo "::error::Add the FIREBASE_SERVICE_ACCOUNT_MY_REPORT_A6A50 secret (Settings → Secrets and variables → Actions) to deploy."
-            exit 1
-          fi
+          node -e '
+            const name = "FIREBASE_SERVICE_ACCOUNT_MY_REPORT_A6A50";
+            const raw = (process.env.SA || "").trim();
+            const fail = (msg) => { console.log(`::error::${msg}`); process.exit(1); };
+            if (!raw) fail(`Add the ${name} secret (Settings → Secrets and variables → Actions) to deploy.`);
+            if (!raw.startsWith("{") || !raw.endsWith("}"))
+              fail(`The ${name} secret must be the whole key file: it should start with { and end with }. Copy the file again, from the first { to the last }, and update the secret.`);
+            let sa;
+            try { sa = JSON.parse(raw); } catch (e) {
+              const at = /position (\d+)/.exec(String(e.message));
+              fail(`The ${name} secret is not a valid key file${at ? ` (it breaks at character ${Number(at[1]) + 1})` : ""}. Copy the whole file again and update the secret.`);
+            }
+            if (sa.type !== "service_account" || !sa.private_key || !sa.client_email)
+              fail(`The ${name} secret is JSON but not a service-account key. Create a JSON key under Service accounts → Keys and paste that file.`);
+            if (sa.project_id !== process.env.FIREBASE_PROJECT_ID)
+              fail(`The key belongs to a different Firebase project, not ${process.env.FIREBASE_PROJECT_ID}.`);
+            console.log("Service-account key looks right.");
+          '
 
       - name: Deploy preview (pull request)
         if: github.event_name == 'pull_request'
