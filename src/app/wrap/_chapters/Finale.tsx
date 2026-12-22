@@ -43,8 +43,9 @@ export default function Finale({ stats, onReplay, onSaveImage }: FinaleProps) {
             scale: 1,
             opacity: 1,
             filter: 'blur(0px)',
+            duration: 1.2,
             ease: 'power2.out',
-            scrollTrigger: { trigger: '[data-purpose]', start: 'top 70%', end: 'center 55%', scrub: 0.6 },
+            scrollTrigger: { trigger: '[data-purpose]', start: 'top 70%', once: true },
           },
         );
         gsap.from('[data-summary]', {
@@ -93,7 +94,7 @@ export default function Finale({ stats, onReplay, onSaveImage }: FinaleProps) {
 
       <div className={styles.floatBlock}>
         {lines.map(line => (
-          <ScrollFloat key={line} effect="flip" textClassName={styles.floatText} stagger={0.025}>
+          <ScrollFloat key={line} effect="flip" scrub={false} textClassName={styles.floatText} stagger={0.025}>
             {line}
           </ScrollFloat>
         ))}

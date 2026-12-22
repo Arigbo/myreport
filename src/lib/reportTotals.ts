@@ -60,3 +60,16 @@ export function summarizeMonth(month: string, reports: ReportEntry[], sentReport
 }
 
 export const isPioneerRole = (role?: string) => !!role && role !== 'baptised';
+
+/**
+ * Leaves students who have been deleted out of a log's student counts.
+ * Returns null when every student in it still exists.
+ */
+export function dropDeletedStudents(counts: Record<string, number> | undefined, known: Set<string>) {
+  if (!counts) return null;
+  const ids = Object.keys(counts);
+  const kept = ids.filter(id => known.has(id));
+  if (kept.length === ids.length) return null;
+  const next = Object.fromEntries(kept.map(id => [id, counts[id]]));
+  return { counts: next, studied: kept.filter(id => next[id] > 0).length, removed: ids.length - kept.length };
+}

@@ -34,7 +34,6 @@ export default function Numbers({ stats }: { stats: WrapStats }) {
     stats.showHours && stats.daysOut > 0 && { value: stats.daysOut, label: 'days in service', note: `in ${stats.monthsActive} months` },
     { value: stats.returnVisits, label: 'return visits', note: 'people you went back to see' },
     stats.publications > 0 && { value: stats.publications, label: 'publications placed', note: 'left behind to be read' },
-    stats.meetings > 0 && { value: stats.meetings, label: 'meetings attended', note: 'time with your congregation' },
     stats.peakStudies > 0 && { value: stats.peakStudies, label: 'Bible studies in a month', note: 'at your busiest' },
   ].filter(Boolean) as { value: number; label: string; note: string }[];
 
@@ -47,18 +46,18 @@ export default function Numbers({ stats }: { stats: WrapStats }) {
       };
 
       mm.add('(prefers-reduced-motion: no-preference)', () => {
-        // Pinned hero counter, scrubbed by scroll.
+        // The hero number holds still on screen for a moment. It counts up once, on its own clock, so it
+        // always ends on the real total, wherever the scrolling stops.
+        ScrollTrigger.create({ trigger: '[data-big]', start: 'top top', end: '+=100%', pin: true });
         const counter = { v: 0 };
         write(0);
-        const tl = gsap.timeline({
-          scrollTrigger: { trigger: '[data-big]', start: 'top top', end: '+=130%', pin: true, scrub: 0.6 },
-        });
-        tl.from('[data-big-eyebrow]', { y: 30, opacity: 0, duration: 0.25 })
-          .to(counter, { v: hero, duration: 1, ease: 'power2.out', onUpdate: () => write(counter.v) }, 0.1)
-          .fromTo('[data-big-number]', { scale: 0.55, filter: 'blur(14px)' }, { scale: 1, filter: 'blur(0px)', duration: 0.7, ease: 'power3.out' }, 0.1)
-          .from('[data-big-label]', { y: 40, opacity: 0, duration: 0.3 }, 0.75)
-          .from('[data-big-note]', { y: 30, opacity: 0, duration: 0.3 }, 0.95)
-          .to({}, { duration: 0.25 });
+        gsap
+          .timeline({ scrollTrigger: { trigger: '[data-big]', start: 'top 60%', once: true } })
+          .from('[data-big-eyebrow]', { y: 30, opacity: 0, duration: 0.4 })
+          .to(counter, { v: hero, duration: 1.6, ease: 'power2.out', onUpdate: () => write(counter.v), onComplete: () => write(hero) }, 0.15)
+          .fromTo('[data-big-number]', { scale: 0.55, filter: 'blur(14px)' }, { scale: 1, filter: 'blur(0px)', duration: 0.9, ease: 'power3.out' }, 0.15)
+          .from('[data-big-label]', { y: 40, opacity: 0, duration: 0.5 }, 1)
+          .from('[data-big-note]', { y: 30, opacity: 0, duration: 0.5 }, 1.25);
 
         // Tiles fly in as a batch.
         ScrollTrigger.batch('[data-tile]', {
@@ -70,10 +69,10 @@ export default function Numbers({ stats }: { stats: WrapStats }) {
 
         // Monthly bars grow as the chart scrolls in...
         gsap
-          .timeline({ scrollTrigger: { trigger: '[data-chart]', start: 'top 85%', end: 'top 5%', scrub: 0.6 } })
-          .from('[data-chart-head]', { y: 60, opacity: 0, duration: 0.3 })
-          .from('[data-bar]', { scaleY: 0, duration: 0.6, ease: 'power2.out', stagger: 0.04 }, 0.1)
-          .from('[data-bar-label]', { opacity: 0, duration: 0.2, stagger: 0.04 }, 0.2);
+          .timeline({ scrollTrigger: { trigger: '[data-chart]', start: 'top 75%', once: true } })
+          .from('[data-chart-head]', { y: 60, opacity: 0, duration: 0.5 })
+          .from('[data-bar]', { scaleY: 0, duration: 0.9, ease: 'power2.out', stagger: 0.05 }, 0.15)
+          .from('[data-bar-label]', { opacity: 0, duration: 0.4, stagger: 0.05 }, 0.3);
 
         // ...then it holds still while the biggest month lights up.
         const hold = gsap.timeline({

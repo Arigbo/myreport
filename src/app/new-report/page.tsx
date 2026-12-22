@@ -73,7 +73,8 @@ function NewReportContent() {
 
   // Load the log being edited, including who was studied with and what.
   useEffect(() => {
-    if (!editing || loadedEdit === editing.id) return;
+    // Wait for students too, so who was studied with (and what) loads complete.
+    if (!reportsLoaded || !editing || loadedEdit === editing.id) return;
     setFormData({
       date: editing.date,
       attendance: editing.attendance,
@@ -90,7 +91,7 @@ function NewReportContent() {
     });
     setStudies(loaded);
     setLoadedEdit(editing.id);
-  }, [editing, bibleStudents, loadedEdit]);
+  }, [reportsLoaded, editing, bibleStudents, loadedEdit]);
 
   const handleNumber = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
