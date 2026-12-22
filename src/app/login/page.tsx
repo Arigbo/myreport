@@ -2,27 +2,48 @@
 
 import React, { useState } from 'react';
 import { auth } from '@/lib/firebase';
-import { signInWithEmailAndPassword } from 'firebase/auth';
+import { sendPasswordResetEmail, signInWithEmailAndPassword } from 'firebase/auth';
+import { authErrorMessage } from '@/lib/authErrors';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { Mail, Lock, LogIn, AlertCircle } from 'lucide-react';
+import { Mail, Lock, LogIn, AlertCircle, CheckCircle2 } from 'lucide-react';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [notice, setNotice] = useState('');
   const router = useRouter();
+
+  // Password reset emails are part of Firebase Authentication's free plan.
+  const handleForgotPassword = async () => {
+    setError('');
+    setNotice('');
+    if (!email.trim()) {
+      setError('Enter your email address above, then tap "Forgot password?" again.');
+      return;
+    }
+    const sent = `If an account exists for ${email.trim()}, a reset link is on its way. Check your inbox and spam folder.`;
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      setNotice(sent);
+    } catch (err) {
+      // Don't reveal whether an account exists for this address.
+      if ((err as { code?: string }).code === 'auth/user-not-found') setNotice(sent);
+      else setError(authErrorMessage(err));
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError('');
     try {
-      await signInWithEmailAndPassword(auth, email, password);
+      await signInWithEmailAndPassword(auth, email.trim(), password);
       router.push('/');
-    } catch (err: any) {
-      setError(err.message || 'Failed to login');
+    } catch (err) {
+      setError(authErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -67,6 +88,12 @@ export default function LoginPage() {
           </div>
         )}
 
+        {notice && (
+          <div className="notice success" style={{ marginBottom: '24px' }}>
+            <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} /> <span>{notice}</span>
+          </div>
+        )}
+
         <form onSubmit={handleLogin}>
           <div className="form-group" style={{ marginBottom: '20px' }}>
             <label><Mail size={14} style={{ marginRight: '6px' }} /> Email Address</label>
@@ -80,7 +107,12 @@ export default function LoginPage() {
           </div>
 
           <div className="form-group" style={{ marginBottom: '32px' }}>
-            <label><Lock size={14} style={{ marginRight: '6px' }} /> Password</label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+              <label><Lock size={14} style={{ marginRight: '6px' }} /> Password</label>
+              <button type="button" onClick={handleForgotPassword} style={{ background: 'none', color: 'var(--primary)', fontSize: '0.8125rem', fontWeight: 600 }}>
+                Forgot password?
+              </button>
+            </div>
             <input 
               type="password" 
               value={password} 
