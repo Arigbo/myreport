@@ -79,8 +79,10 @@ jobs:
           projectId: ${{ env.FIREBASE_PROJECT_ID }}
           channelId: live
 
+      # Runs after the site is live, so a missing permission here can't block the site deploy.
       - name: Deploy Firestore rules and indexes
         if: github.event_name != 'pull_request'
+        continue-on-error: true
         env:
           SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MY_REPORT_A6A50 }}
         run: |
