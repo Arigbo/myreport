@@ -2,8 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Compass } from 'lucide-react';
-import { LogoMark } from '@/components/brand/Logo';
+import { Logo } from '@/components/brand/Logo';
 
 /**
  * Shown for any unknown address. Student pages used to live at /students/<id>; they now live at
@@ -24,17 +23,15 @@ export default function NotFound() {
   if (redirecting) return <div className="screen-loader" />;
 
   return (
-    <main className="screen-loader" style={{ padding: 24 }}>
-      <div className="card card-pad-lg center fade-in" style={{ maxWidth: 420, width: '100%' }}>
-        <div className="row" style={{ justifyContent: 'center', marginBottom: 20 }}>
-          <LogoMark size={44} />
-        </div>
-        <div className="empty-icon">
-          <Compass size={26} />
-        </div>
-        <h1 className="empty-title" style={{ fontSize: '1.375rem' }}>Page not found</h1>
-        <p className="empty-text">That page doesn&apos;t exist, or it has moved.</p>
-        <Link href="/" className="btn btn-primary">
+    <main className="screen-loader" style={{ padding: 24, alignItems: 'stretch' }}>
+      <div className="fade-in" style={{ maxWidth: 440, width: '100%', margin: '0 auto' }}>
+        <Logo />
+        <p className="kicker kicker-accent" style={{ marginTop: 48 }}>Error 404</p>
+        <h1 className="page-title" style={{ marginTop: 10 }}>
+          Page <em>not found.</em>
+        </h1>
+        <p className="page-subtitle">That page doesn&apos;t exist, or it has moved.</p>
+        <Link href="/" className="btn btn-primary mt-3">
           Go to dashboard
         </Link>
       </div>

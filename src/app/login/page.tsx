@@ -63,8 +63,10 @@ export default function LoginPage() {
 
   return (
     <AuthShell>
-      <h1 className="auth-title">Welcome back</h1>
-      <p className="auth-subtitle">Log in to keep your field service up to date.</p>
+      <h1 className="auth-title">
+        Welcome <em>back.</em>
+      </h1>
+      <p className="auth-subtitle">Log in to pick up where you left off.</p>
 
       {error && <Notice tone="error" className="mb-2">{error}</Notice>}
       {notice && <Notice tone="success" className="mb-2">{notice}</Notice>}
@@ -105,7 +107,7 @@ export default function LoginPage() {
         </div>
 
         <button type="submit" className="btn btn-primary btn-lg btn-block mt-3" disabled={loading}>
-          {loading ? <span className="spinner spinner-sm" style={{ borderTopColor: '#fff' }} /> : <LogIn size={18} />}
+          {loading ? <span className="spinner spinner-sm" /> : <LogIn size={18} />}
           {loading ? 'Logging in…' : 'Log in'}
         </button>
       </form>

@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { BookOpen, ChevronRight, MessageCircle, Phone, Search, UserPlus, Users } from 'lucide-react';
+import { ChevronRight, MessageCircle, Phone, Search, UserPlus } from 'lucide-react';
 import AppShell, { initials } from '@/components/shell/AppShell';
 import PageHeader from '@/components/ui/PageHeader';
 import EmptyState, { SkeletonList } from '@/components/ui/EmptyState';
@@ -43,11 +43,7 @@ function Students() {
     <div className="page" style={{ maxWidth: 960 }}>
       <PageHeader
         title="Bible students"
-        subtitle={
-          bibleStudents.length
-            ? `${bibleStudents.length} student${bibleStudents.length === 1 ? '' : 's'} · ${studiedThisMonth} studied with this month`
-            : 'What you studied with each student, and where to pick up next time.'
-        }
+        subtitle="What you studied with each student, and where to pick up next time."
         actions={
           <button type="button" onClick={() => setIsAdding(true)} className="btn btn-primary">
             <UserPlus size={18} /> Add student
@@ -58,15 +54,15 @@ function Students() {
       {bibleStudents.length > 0 && (
         <div className="stat-grid mb-3" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
           <div className="stat">
-            <span className="stat-label"><Users size={14} /> Students</span>
+            <span className="stat-label">Students</span>
             <div className="stat-value">{bibleStudents.length}</div>
           </div>
           <div className="stat">
-            <span className="stat-label"><BookOpen size={14} /> This month</span>
+            <span className="stat-label">Studied this month</span>
             <div className="stat-value">{studiedThisMonth}</div>
           </div>
           <div className="stat">
-            <span className="stat-label">Studies</span>
+            <span className="stat-label">Studies recorded</span>
             <div className="stat-value">{totalStudies}</div>
           </div>
         </div>
@@ -90,12 +86,11 @@ function Students() {
           <SkeletonList rows={4} height={60} />
         ) : rows.length === 0 ? (
           bibleStudents.length ? (
-            <EmptyState icon={<Search size={26} />} title="No matches">
+            <EmptyState title="No matches">
               No student&apos;s name contains “{search.trim()}”.
             </EmptyState>
           ) : (
             <EmptyState
-              icon={<BookOpen size={26} />}
               title="No Bible students yet"
               action={
                 <button type="button" className="btn btn-primary" onClick={() => setIsAdding(true)}>
@@ -114,7 +109,7 @@ function Students() {
               return (
                 <li key={student.id}>
                   <Link href={`/students/view?id=${encodeURIComponent(student.id)}`} className="list-item">
-                    <span className="avatar" aria-hidden="true">{initials(student.name)}</span>
+                    <span className="avatar avatar-soft" aria-hidden="true">{initials(student.name)}</span>
                     <span className="list-item-body">
                       <span className="list-item-title" style={{ display: 'block', overflowWrap: 'anywhere' }}>
                         {student.name}

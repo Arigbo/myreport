@@ -3,13 +3,13 @@
 import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { BarChart3, BookOpen, FileText, Home, LogOut, Plus, Settings, Sparkles } from 'lucide-react';
+import { BarChart3, BookOpen, Disc3, FileText, Home, LogOut, Plus, Settings } from 'lucide-react';
 import { signOutAndClear } from '@/lib/firebase';
 import { useApp } from '@/context/AppContext';
 import { roleLabel } from '@/lib/reportShare';
 import { Logo, LogoMark } from '@/components/brand/Logo';
 
-type NavItem = { label: string; short: string; href: string; icon: React.ComponentType<{ size?: number }>; match: (p: string) => boolean };
+type NavItem = { label: string; short: string; href: string; icon: React.ComponentType<{ size?: number; strokeWidth?: number }>; match: (p: string) => boolean };
 
 const NAV: NavItem[] = [
   { label: 'Dashboard', short: 'Home', href: '/', icon: Home, match: p => p === '/' },
@@ -31,6 +31,12 @@ export const initials = (name?: string) =>
 const wrapSeason = () => {
   const m = new Date().getMonth();
   return m === 11 || m === 0;
+};
+
+/** The year Wrapped looks back on: this year in December, last year in January. */
+const wrapYear = () => {
+  const now = new Date();
+  return now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
 };
 
 /**
@@ -68,19 +74,19 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <nav className="nav">
           {NAV.map(item => (
             <Link key={item.href} href={item.href} className="nav-link" aria-current={item.match(pathname) ? 'page' : undefined}>
-              <item.icon size={19} />
+              <item.icon size={18} />
               {item.label}
             </Link>
           ))}
           {wrapSeason() && (
             <Link href="/wrap" className="nav-link">
-              <Sparkles size={19} />
-              Year in review
+              <Disc3 size={18} />
+              Your {wrapYear()} Wrapped
             </Link>
           )}
           <p className="nav-section-label">Account</p>
           <Link href="/settings" className="nav-link" aria-current={pathname.startsWith('/settings') ? 'page' : undefined}>
-            <Settings size={19} />
+            <Settings size={18} />
             Settings
           </Link>
         </nav>
@@ -94,21 +100,20 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </span>
           </Link>
           <button type="button" className="nav-link" onClick={handleSignOut}>
-            <LogOut size={19} />
+            <LogOut size={18} />
             Sign out
           </button>
         </div>
       </aside>
 
       <header className="topbar">
-        <Link href="/" className="row" aria-label="MyReport home" style={{ gap: 10 }}>
-          <LogoMark size={30} />
-          <span className="brand-name" style={{ fontSize: '1.125rem' }}>MyReport</span>
+        <Link href="/" aria-label="MyReport home">
+          <Logo />
         </Link>
         <div className="topbar-actions">
           {wrapSeason() && (
-            <Link href="/wrap" className="icon-btn" aria-label="Year in review">
-              <Sparkles size={20} />
+            <Link href="/wrap" className="icon-btn" aria-label={`Your ${wrapYear()} Wrapped`}>
+              <Disc3 size={20} />
             </Link>
           )}
           <Link href="/settings" className="icon-btn" aria-label="Settings" aria-current={pathname.startsWith('/settings') ? 'page' : undefined}>
@@ -125,7 +130,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         ))}
         <Link href="/new-report" className="tab tab-log" aria-current={logActive ? 'page' : undefined}>
           <span className="tab-log-icon">
-            <Plus size={24} />
+            <Plus size={20} strokeWidth={2.5} />
           </span>
           Log
         </Link>
@@ -140,7 +145,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 function TabLink({ item, active }: { item: NavItem; active: boolean }) {
   return (
     <Link href={item.href} className="tab" aria-current={active ? 'page' : undefined}>
-      <item.icon size={22} />
+      <item.icon size={21} strokeWidth={1.75} />
       {item.short}
     </Link>
   );

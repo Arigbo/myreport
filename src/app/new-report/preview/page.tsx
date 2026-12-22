@@ -3,7 +3,7 @@
 import React, { Suspense, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Check, CheckCircle2, Copy, FileDown, Lock, Mail, MessageCircle, Pencil, Send, UserCheck } from 'lucide-react';
+import { Check, Copy, FileDown, Lock, Mail, MessageCircle, Pencil } from 'lucide-react';
 import AppShell, { ScreenLoader } from '@/components/shell/AppShell';
 import PageHeader from '@/components/ui/PageHeader';
 import Notice from '@/components/ui/Notice';
@@ -53,7 +53,7 @@ function PreviewContent() {
     return (
       <div className="page page-narrow">
         <div className="card">
-          <EmptyState icon={<Send size={26} />} title="Choose a month to send" action={<Link href="/field-service-report" className="btn btn-primary">Go to reports</Link>}>
+          <EmptyState title="Choose a month to send" action={<Link href="/field-service-report" className="btn btn-primary">Go to reports</Link>}>
             Open a month on the report page, then choose “Review &amp; send”.
           </EmptyState>
         </div>
@@ -126,7 +126,6 @@ function PreviewContent() {
       {!hasData ? (
         <div className="card">
           <EmptyState
-            icon={<Send size={26} />}
             title={`Nothing logged for ${monthLabel(month)}`}
             action={<Link href={isCurrent ? '/new-report' : `/new-report?month=${month}`} className="btn btn-primary">Log activity</Link>}
           >
@@ -223,7 +222,7 @@ function PreviewContent() {
             </section>
 
             {!isSent && (
-              <section className="card card-pad" style={usedVia ? { borderColor: 'var(--primary)', boxShadow: 'var(--ring)' } : undefined}>
+              <section className="card card-pad" style={usedVia ? { borderColor: 'var(--text)' } : undefined}>
                 <h2 className="card-title">
                   <span className="step-dot">2</span> {usedVia ? 'Did it go through?' : 'Already sent it?'}
                 </h2>
@@ -231,7 +230,7 @@ function PreviewContent() {
                   Mark it as sent once your overseer has it. The month is then locked so its numbers stay as you sent them. You can reopen it later if needed.
                 </p>
                 <button type="button" onClick={handleMarkSent} disabled={saving} className="btn btn-primary btn-block">
-                  {saving ? <span className="spinner spinner-sm" style={{ borderTopColor: '#fff' }} /> : <CheckCircle2 size={18} />}
+                  {saving ? <span className="spinner spinner-sm" /> : <Check size={18} />}
                   {saving ? 'Saving…' : 'Mark as sent'}
                 </button>
               </section>
@@ -260,10 +259,7 @@ function OverseerCard({ editing, setEditing, name, email, phone, onSave }: {
     return (
       <section className="card card-pad">
         <div className="row" style={{ alignItems: 'center', gap: 12 }}>
-          <span className="avatar avatar-soft" aria-hidden="true">
-            <UserCheck size={18} />
-          </span>
-          <p className="text-xs muted strong grow" style={{ textTransform: 'uppercase', letterSpacing: '0.06em' }}>Group overseer</p>
+          <p className="kicker grow">Group overseer</p>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -277,7 +273,7 @@ function OverseerCard({ editing, setEditing, name, email, phone, onSave }: {
         </div>
         {hasAny ? (
           <div className="mt-2" style={{ overflowWrap: 'anywhere' }}>
-            <p className="strong">{name || 'Overseer'}</p>
+            <p className="strong" style={{ fontSize: '1.0625rem' }}>{name || 'Overseer'}</p>
             {email && <p className="text-sm muted">{email}</p>}
             {phone && <p className="text-sm muted">{phone}</p>}
           </div>
@@ -307,9 +303,7 @@ function OverseerCard({ editing, setEditing, name, email, phone, onSave }: {
         }
       }}
     >
-      <h2 className="card-title mb-2">
-        <UserCheck size={18} /> Group overseer
-      </h2>
+      <h2 className="card-title mb-2">Group overseer</h2>
       <div className="field">
         <label htmlFor="ov-name">Name</label>
         <input id="ov-name" maxLength={200} value={form.overseerName} onChange={e => setForm({ ...form, overseerName: e.target.value })} placeholder="e.g. Brother Adeyemi" />

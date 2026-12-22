@@ -56,7 +56,7 @@ export default function ConfirmDialog({ title, body, confirmLabel, tone = 'dange
             onClick={confirm}
             disabled={busy}
           >
-            {busy ? <span className="spinner spinner-sm" style={{ borderTopColor: '#fff' }} /> : null}
+            {busy ? <span className="spinner spinner-sm" /> : null}
             {busy ? 'Working…' : confirmLabel}
           </button>
         </>

@@ -107,7 +107,15 @@ export default function SignUpPage() {
       <p className="page-eyebrow">
         Step {step + 1} of {STEPS.length}
       </p>
-      <h1 className="auth-title">{step === 0 ? 'Create your account' : STEPS[step]}</h1>
+      <h1 className="auth-title">
+        {step === 0 ? (
+          <>
+            Create your <em>account.</em>
+          </>
+        ) : (
+          STEPS[step]
+        )}
+      </h1>
       <p className="auth-subtitle">
         {step === 0 && 'It takes a minute. Everything stays in your own private account.'}
         {step === 1 && 'Used to fill in your monthly report by email or WhatsApp. You can skip this and add it later.'}
@@ -219,7 +227,7 @@ export default function SignUpPage() {
             </button>
           )}
           <button type="submit" className="btn btn-primary btn-lg grow" disabled={creating}>
-            {creating && <span className="spinner spinner-sm" style={{ borderTopColor: '#fff' }} />}
+            {creating && <span className="spinner spinner-sm" />}
             {creating ? 'Setting up…' : step < STEPS.length - 1 ? (
               <>
                 {step === 1 && !form.overseerName && !form.overseerEmail && !form.overseerPhone ? 'Skip for now' : 'Continue'} <ArrowRight size={18} />

@@ -3,8 +3,8 @@
 import React, { Suspense, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { BookOpen, CalendarDays, MessageCircle, NotebookPen, Pencil, Phone, Plus, Trash2, UserX } from 'lucide-react';
-import AppShell, { ScreenLoader, initials } from '@/components/shell/AppShell';
+import { MessageCircle, Pencil, Phone, Plus, Trash2 } from 'lucide-react';
+import AppShell, { ScreenLoader } from '@/components/shell/AppShell';
 import PageHeader from '@/components/ui/PageHeader';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import EmptyState from '@/components/ui/EmptyState';
@@ -53,7 +53,6 @@ function StudentDetails() {
       <div className="page page-narrow">
         <div className="card">
           <EmptyState
-            icon={<UserX size={26} />}
             title="Student not found"
             action={<Link href="/students" className="btn btn-primary">Back to students</Link>}
           >
@@ -94,12 +93,8 @@ function StudentDetails() {
     <div className="page" style={{ maxWidth: 920 }}>
       <PageHeader
         back={{ href: '/students', label: 'Bible students' }}
-        title={
-          <span className="row" style={{ gap: 14, alignItems: 'center' }}>
-            <span className="avatar avatar-lg" aria-hidden="true">{initials(student.name)}</span>
-            <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{student.name}</span>
-          </span>
-        }
+        eyebrow="Bible student"
+        title={student.name}
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={() => setEditingDetails(true)}>
@@ -119,26 +114,22 @@ function StudentDetails() {
           {/* Where to pick up */}
           <section className="card card-pad-lg now-studying" aria-labelledby="now-heading">
             {latest ? (
-              <div className="row" style={{ gap: 16, alignItems: 'flex-start' }}>
-                <span className="empty-icon" style={{ margin: 0, flexShrink: 0 }}>
-                  <BookOpen size={24} />
-                </span>
-                <div className="grow">
-                  <p className="page-eyebrow" style={{ marginBottom: 2 }}>Now studying · {materialLabel(latest.materialType)}</p>
-                  <h2 id="now-heading" style={{ fontSize: '1.375rem', overflowWrap: 'anywhere' }}>{latest.materialTitle}</h2>
-                  <p className="mt-1">
-                    Next time, start from{' '}
-                    <strong>
-                      {latest.unit !== 'Other' ? `${latest.unit} ` : ''}
-                      {latest.stop}
-                    </strong>
-                  </p>
-                  <p className="hint">Last studied {formatDate(latest.date)}</p>
-                </div>
+              <div>
+                <p className="kicker kicker-accent">Now studying · {materialLabel(latest.materialType)}</p>
+                <h2 id="now-heading" style={{ fontSize: 'clamp(1.5rem, 1.25rem + 1vw, 1.875rem)', letterSpacing: '-0.03em', marginTop: 10, overflowWrap: 'anywhere' }}>
+                  {latest.materialTitle}
+                </h2>
+                <p className="mt-2" style={{ fontSize: '1.0625rem' }}>
+                  <span className="serif" style={{ fontSize: '1.25rem' }}>Next time, start from</span>{' '}
+                  <strong>
+                    {latest.unit !== 'Other' ? `${latest.unit} ` : ''}
+                    {latest.stop}
+                  </strong>
+                </p>
+                <p className="hint">Last studied {formatDate(latest.date)}</p>
               </div>
             ) : (
               <EmptyState
-                icon={<NotebookPen size={26} />}
                 title="No studies recorded yet"
                 action={
                   <button type="button" className="btn btn-primary" onClick={() => setRecording(true)}>
@@ -235,9 +226,7 @@ function StudentDetails() {
           </section>
 
           <section className="card card-pad">
-            <h2 className="card-title mb-2">
-              <CalendarDays size={18} /> Study days
-            </h2>
+            <h2 className="card-title mb-2">Study days</h2>
             {days.length ? (
               <div className="chip-row">
                 {days.map(d => (

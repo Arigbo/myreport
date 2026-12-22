@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ArrowRight, BookOpen, CalendarDays, Check, Clock, FileText, Lock, Pencil, Plus, UserPlus, Users, X } from 'lucide-react';
+import { ArrowRight, Check, Pencil, Plus, UserPlus, X } from 'lucide-react';
 import AppShell, { ScreenLoader } from '@/components/shell/AppShell';
 import PageHeader from '@/components/ui/PageHeader';
 import Notice from '@/components/ui/Notice';
@@ -194,7 +194,6 @@ function NewReportContent() {
       <div className="page page-narrow">
         <div className="card">
           <EmptyState
-            icon={<FileText size={26} />}
             title="That entry couldn't be found"
             action={<Link href="/field-service-report" className="btn btn-primary">View reports</Link>}
           >
@@ -212,7 +211,6 @@ function NewReportContent() {
         <PageHeader back={{ href: reportsHref(month), label: 'Reports' }} title={editId ? 'Edit entry' : 'Log activity'} />
         <div className="card">
           <EmptyState
-            icon={<Lock size={26} />}
             title={`${monthLabel(month)} is already sent`}
             action={
               <div className="row row-wrap" style={{ justifyContent: 'center', gap: 10 }}>
@@ -257,11 +255,11 @@ function NewReportContent() {
           </div>
 
           <div className="field-row mt-2">
-            <Stepper label="Days in ministry" icon={<CalendarDays size={16} />} value={form.attendanceCount} onChange={v => set('attendanceCount', v)} max={31} />
-            {pioneer && <Stepper label="Hours" icon={<Clock size={16} />} value={form.hours} onChange={v => set('hours', v)} step={1} />}
-            <Stepper label="Return visits" icon={<Users size={16} />} value={form.returnVisits} onChange={v => set('returnVisits', v)} />
-            <Stepper label="Bible studies" icon={<BookOpen size={16} />} value={form.bibleStudies} onChange={v => set('bibleStudies', v)} />
-            {pioneer && <Stepper label="Publications" icon={<FileText size={16} />} value={form.publications} onChange={v => set('publications', v)} />}
+            <Stepper label="Days in ministry" value={form.attendanceCount} onChange={v => set('attendanceCount', v)} max={31} />
+            {pioneer && <Stepper label="Hours" value={form.hours} onChange={v => set('hours', v)} step={1} />}
+            <Stepper label="Return visits" value={form.returnVisits} onChange={v => set('returnVisits', v)} />
+            <Stepper label="Bible studies" value={form.bibleStudies} onChange={v => set('bibleStudies', v)} />
+            {pioneer && <Stepper label="Publications" value={form.publications} onChange={v => set('publications', v)} />}
           </div>
 
           <div className="form-actions form-actions-sticky">
@@ -281,7 +279,7 @@ function NewReportContent() {
       <PageHeader
         back={editId ? { href: reportsHref(month), label: 'Reports' } : undefined}
         title={editId ? 'Edit entry' : 'Log activity'}
-        subtitle={editId ? formatDate(form.date) : 'Record a day of ministry. It only takes a few seconds.'}
+        subtitle={editId ? formatDate(form.date) : 'One entry for each day you share in the ministry.'}
       />
 
       {error && <Notice tone="error" className="mb-2">{error}</Notice>}
@@ -338,11 +336,11 @@ function NewReportContent() {
           {form.attendance && (
             <div className="field-row mt-3 fade-in">
               {pioneer && (
-                <Stepper label="Hours" icon={<Clock size={16} />} value={form.hours} onChange={v => set('hours', v)} step={0.5} max={24} />
+                <Stepper label="Hours" value={form.hours} onChange={v => set('hours', v)} step={0.5} max={24} />
               )}
-              <Stepper label="Return visits" icon={<Users size={16} />} value={form.returnVisits} onChange={v => set('returnVisits', v)} />
+              <Stepper label="Return visits" value={form.returnVisits} onChange={v => set('returnVisits', v)} />
               {pioneer && (
-                <Stepper label="Publications" icon={<FileText size={16} />} value={form.publications} onChange={v => set('publications', v)} />
+                <Stepper label="Publications" value={form.publications} onChange={v => set('publications', v)} />
               )}
             </div>
           )}
@@ -353,7 +351,7 @@ function NewReportContent() {
             <div className="card-header">
               <div>
                 <h2 id="studies-heading" className="card-title">
-                  <BookOpen size={18} /> Bible studies
+                  Bible studies
                   {selectedIds.length > 0 && <span className="tag">{selectedIds.length}</span>}
                 </h2>
                 <p className="card-subtitle">Tap each student you studied with.</p>
@@ -393,7 +391,6 @@ function NewReportContent() {
                   const draft = studies[id];
                   return (
                     <li key={id} className="selected-study">
-                      <BookOpen size={16} />
                       <span className="grow text-sm">
                         <strong>{student?.name ?? 'Student'}</strong>
                         <span className="muted">{draft ? ` · ${draft.materialTitle}, ${formatRange(draft)}` : ' · no details recorded'}</span>
@@ -417,7 +414,7 @@ function NewReportContent() {
         <div className="form-actions form-actions-sticky" style={{ marginTop: 4 }}>
           <Link href={reportsHref(month)} className="btn btn-secondary">Cancel</Link>
           <button type="submit" disabled={saving || !!existingForDate} className="btn btn-primary" style={{ minWidth: 160 }}>
-            {saving && <span className="spinner spinner-sm" style={{ borderTopColor: '#fff' }} />}
+            {saving && <span className="spinner spinner-sm" />}
             {saving ? 'Saving…' : editId ? 'Save changes' : 'Save log'}
           </button>
         </div>

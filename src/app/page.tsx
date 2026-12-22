@@ -2,10 +2,8 @@
 
 import React, { useMemo } from 'react';
 import Link from 'next/link';
-import {
-  BookOpen, CalendarDays, CheckCircle2, ChevronRight, Clock, FileText, Pencil, Plus, Send, Sparkles, UserCog, Users,
-} from 'lucide-react';
-import AppShell from '@/components/shell/AppShell';
+import { ArrowRight, Check, ChevronRight, Pencil, Plus, Send, UserCog } from 'lucide-react';
+import AppShell, { initials } from '@/components/shell/AppShell';
 import PageHeader from '@/components/ui/PageHeader';
 import Notice from '@/components/ui/Notice';
 import EmptyState, { SkeletonList } from '@/components/ui/EmptyState';
@@ -54,23 +52,29 @@ function Dashboard() {
   const wrapYear = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
   const firstName = user?.name?.trim().split(/\s+/)[0];
 
-  const heroStats = [
-    pioneer
-      ? { label: 'Hours', value: totals.hours, icon: Clock }
-      : { label: 'Days in ministry', value: totals.attendanceCount, icon: CalendarDays },
-    { label: 'Return visits', value: totals.returnVisits, icon: Users },
-    { label: 'Bible studies', value: totals.bibleStudies, icon: BookOpen },
-    pioneer
-      ? { label: 'Publications', value: totals.publications, icon: FileText }
-      : { label: 'Days logged', value: monthLogs.length, icon: CheckCircle2 },
+  // The lead figure is set large; the rest sit in a row underneath.
+  const lead = pioneer
+    ? { value: totals.hours, unit: totals.hours === 1 ? 'hour' : 'hours' }
+    : { value: totals.attendanceCount, unit: totals.attendanceCount === 1 ? 'day in the ministry' : 'days in the ministry' };
+  const figures = [
+    { label: 'Return visits', value: totals.returnVisits },
+    { label: 'Bible studies', value: totals.bibleStudies },
+    pioneer ? { label: 'Publications', value: totals.publications } : { label: 'Days logged', value: monthLogs.length },
   ];
 
   return (
     <div className="page">
       <PageHeader
         eyebrow={now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
-        title={`${greeting()}${firstName ? `, ${firstName}` : ''}`}
-        subtitle="Here's your field service at a glance."
+        title={
+          firstName ? (
+            <>
+              {greeting()}, <em>{firstName}.</em>
+            </>
+          ) : (
+            `${greeting()}.`
+          )
+        }
       />
 
       <div className="stack">
@@ -107,50 +111,52 @@ function Dashboard() {
         )}
 
         {/* This month */}
-        <section className="hero" aria-labelledby="month-heading">
-          <div className="row row-between row-wrap" style={{ alignItems: 'flex-start' }}>
-            <div>
-              <p className="hero-muted text-sm strong">This month</p>
-              <h2 id="month-heading" style={{ fontSize: 'clamp(1.375rem, 1.1rem + 1vw, 1.75rem)', marginTop: 2 }}>
-                {monthLabel(currentMonth)}
-              </h2>
-            </div>
-            <span className="badge" style={{ background: 'rgba(255,255,255,0.16)', color: '#fff', borderColor: 'rgba(255,255,255,0.24)' }}>
-              {sent ? <CheckCircle2 size={14} /> : <Clock size={14} />}
-              {sent ? 'Report sent' : 'In progress'}
-            </span>
+        <section className="card month-sheet" aria-labelledby="month-heading">
+          <div className="month-sheet-head">
+            <h2 id="month-heading" className="kicker">
+              {monthLabel(currentMonth)}
+            </h2>
+            <span className={`status ${sent ? 'status-done' : 'status-live'}`}>{sent ? 'Report sent' : 'In progress'}</span>
           </div>
 
-          <div className="hero-stats">
-            {heroStats.map(s => (
-              <div key={s.label} className="hero-stat">
-                <div className="hero-stat-value">{s.value}</div>
-                <div className="hero-stat-label">{s.label}</div>
+          <p className="big-figure">
+            <strong>{lead.value}</strong>
+            <span>{lead.unit}</span>
+          </p>
+
+          <div className="figures">
+            {figures.map(f => (
+              <div key={f.label} className="figure">
+                <strong>{f.value}</strong>
+                <span>{f.label}</span>
               </div>
             ))}
           </div>
 
-          <div className="row row-wrap mt-3" style={{ gap: 10 }}>
+          <div className="month-sheet-foot">
             {sent ? (
-              <Link href="/field-service-report" className="btn btn-on-hero">
-                View report <ChevronRight size={18} />
-              </Link>
+              <>
+                <span className="text-sm muted">Sent to your overseer.</span>
+                <Link href="/field-service-report" className="btn btn-secondary btn-sm">
+                  View report
+                </Link>
+              </>
             ) : todayLog ? (
               <>
-                <span className="row hero-muted text-sm" style={{ gap: 6, marginRight: 'auto' }}>
-                  <CheckCircle2 size={16} /> Today is logged
+                <span className="row text-sm muted" style={{ gap: 6 }}>
+                  <Check size={16} /> Today is logged
                 </span>
-                <Link href={`/new-report?edit=${todayLog.id}`} className="btn btn-on-hero-ghost">
-                  <Pencil size={16} /> Edit today
+                <Link href={`/new-report?edit=${todayLog.id}`} className="btn btn-ghost btn-sm">
+                  <Pencil size={15} /> Edit today
                 </Link>
-                <Link href="/field-service-report" className="btn btn-on-hero">
+                <Link href="/field-service-report" className="btn btn-secondary btn-sm">
                   View report
                 </Link>
               </>
             ) : (
               <>
-                <span className="hero-muted text-sm" style={{ marginRight: 'auto' }}>You haven&apos;t logged today yet.</span>
-                <Link href="/new-report" className="btn btn-on-hero">
+                <span className="text-sm muted">You haven&apos;t logged today yet.</span>
+                <Link href="/new-report" className="btn btn-primary">
                   <Plus size={18} /> Log today
                 </Link>
               </>
@@ -159,15 +165,13 @@ function Dashboard() {
         </section>
 
         {wrapSeason && (
-          <Link href="/wrap" className="card card-link card-pad wrap-card">
-            <span className="wrap-card-icon">
-              <Sparkles size={22} />
+          <Link href="/wrap" className="wrap-teaser">
+            <span className="wrap-teaser-year">{wrapYear}</span>
+            <span className="wrap-teaser-text">
+              <strong>Wrapped is ready.</strong>
+              <span>Your year in the ministry, set to music.</span>
             </span>
-            <span className="grow">
-              <strong style={{ display: 'block' }}>Your {wrapYear} Wrapped is here</strong>
-              <span className="text-sm muted">A look back at your year in the ministry, with music.</span>
-            </span>
-            <ChevronRight size={20} className="muted" />
+            <ArrowRight size={20} />
           </Link>
         )}
 
@@ -184,7 +188,6 @@ function Dashboard() {
                 <SkeletonList rows={3} height={52} />
               ) : monthLogs.length === 0 ? (
                 <EmptyState
-                  icon={<CalendarDays size={26} />}
                   title="Nothing logged yet"
                   action={
                     <Link href="/new-report" className="btn btn-primary">
@@ -228,7 +231,7 @@ function Dashboard() {
                         <li key={student.id}>
                           <Link href={`/students/view?id=${encodeURIComponent(student.id)}`} className="list-item">
                             <span className="avatar avatar-soft" aria-hidden="true">
-                              <BookOpen size={17} />
+                              {initials(student.name)}
                             </span>
                             <span className="list-item-body">
                               <span className="list-item-title">{student.name}</span>
@@ -258,7 +261,6 @@ function Dashboard() {
               <div className="card card-flush">
                 {latestStudies.length === 0 ? (
                   <EmptyState
-                    icon={<BookOpen size={26} />}
                     title="No studies yet"
                     action={
                       <Link href="/students" className="btn btn-secondary btn-sm">

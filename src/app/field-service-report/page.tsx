@@ -3,9 +3,7 @@
 import React, { Suspense, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import {
-  AlertCircle, BookOpen, CalendarDays, CheckCircle2, Clock, FileDown, FileText, Lock, Pencil, Plus, Send, Trash2, Unlock, Users,
-} from 'lucide-react';
+import { BookOpen, FileDown, Lock, Pencil, Plus, Send, Trash2, Unlock } from 'lucide-react';
 import AppShell, { ScreenLoader } from '@/components/shell/AppShell';
 import PageHeader from '@/components/ui/PageHeader';
 import MonthSwitcher from '@/components/ui/MonthSwitcher';
@@ -60,18 +58,18 @@ function ReportsContent() {
   };
 
   const stats = [
-    { icon: CalendarDays, label: 'Days in ministry', value: totals.attendanceCount },
-    ...(pioneer ? [{ icon: Clock, label: 'Hours', value: totals.hours }] : []),
-    { icon: Users, label: 'Return visits', value: totals.returnVisits },
-    { icon: BookOpen, label: 'Bible studies', value: totals.bibleStudies },
-    ...(pioneer ? [{ icon: FileText, label: 'Publications', value: totals.publications }] : []),
+    { label: 'Days in ministry', value: totals.attendanceCount },
+    ...(pioneer ? [{ label: 'Hours', value: totals.hours }] : []),
+    { label: 'Return visits', value: totals.returnVisits },
+    { label: 'Bible studies', value: totals.bibleStudies },
+    ...(pioneer ? [{ label: 'Publications', value: totals.publications }] : []),
   ];
 
   const status = sent
-    ? { tone: 'badge-success', icon: CheckCircle2, text: 'Sent' }
+    ? { tone: 'status-done', text: 'Sent' }
     : isPastMonth
-      ? { tone: 'badge-warning', icon: AlertCircle, text: summary.source === 'none' ? 'Nothing logged' : 'Not sent yet' }
-      : { tone: 'badge-info', icon: Clock, text: 'In progress' };
+      ? { tone: 'status-warn', text: summary.source === 'none' ? 'Nothing logged' : 'Not sent yet' }
+      : { tone: 'status-live', text: 'In progress' };
 
   const downloadPdf = () =>
     downloadReportPdf({ name: user?.name || '', role: user?.role, month: selectedMonth, totals, logs, status: sent ? 'Sent' : undefined }).catch(err =>
@@ -102,24 +100,20 @@ function ReportsContent() {
         <section className="card card-pad-lg" aria-labelledby="summary-heading">
           <div className="card-header" style={{ alignItems: 'flex-start' }}>
             <div>
-              <h2 id="summary-heading" className="card-title" style={{ fontSize: '1.25rem' }}>{monthLabel(selectedMonth)}</h2>
+              <h2 id="summary-heading" className="card-title" style={{ fontSize: '1.625rem', letterSpacing: '-0.035em' }}>{monthLabel(selectedMonth)}</h2>
               <p className="card-subtitle">
                 {summary.source === 'sent' && logs.length === 0
                   ? 'Sent as monthly totals'
                   : `${logs.length} daily log${logs.length === 1 ? '' : 's'}`}
               </p>
             </div>
-            <span className={`badge ${status.tone}`}>
-              <status.icon size={14} /> {status.text}
-            </span>
+            <span className={`status ${status.tone}`}>{status.text}</span>
           </div>
 
           <div className="stat-grid">
             {stats.map(s => (
               <div key={s.label} className="stat">
-                <span className="stat-label">
-                  <s.icon size={14} /> {s.label}
-                </span>
+                <span className="stat-label">{s.label}</span>
                 <div className="stat-value">{s.value}</div>
               </div>
             ))}
@@ -184,7 +178,6 @@ function ReportsContent() {
               <SkeletonList rows={4} height={56} />
             ) : logs.length === 0 ? (
               <EmptyState
-                icon={<FileText size={26} />}
                 title="No daily logs"
                 action={
                   !sent && (

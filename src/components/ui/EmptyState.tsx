@@ -1,16 +1,14 @@
 import React from 'react';
 
 interface EmptyStateProps {
-  icon?: React.ReactNode;
   title: React.ReactNode;
   children?: React.ReactNode;
   action?: React.ReactNode;
 }
 
-export default function EmptyState({ icon, title, children, action }: EmptyStateProps) {
+export default function EmptyState({ title, children, action }: EmptyStateProps) {
   return (
     <div className="empty-state">
-      {icon && <div className="empty-icon">{icon}</div>}
       <h3 className="empty-title">{title}</h3>
       {children && <p className="empty-text">{children}</p>}
       {action}

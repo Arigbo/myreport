@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { sendPasswordResetEmail } from "firebase/auth";
-import { CalendarDays, CalendarPlus, KeyRound, LogOut, MapPin, Shield, User, Users } from "lucide-react";
+import { CalendarPlus, LogOut, Shield } from "lucide-react";
 import AppShell from "@/components/shell/AppShell";
 import PageHeader from "@/components/ui/PageHeader";
 import Notice from "@/components/ui/Notice";
@@ -134,9 +134,7 @@ function SettingsForm() {
 
       <form onSubmit={handleSubmit} className="stack" noValidate>
         <section className="card card-pad-lg" aria-labelledby="profile-heading">
-          <h2 id="profile-heading" className="card-title mb-3">
-            <User size={18} /> Profile
-          </h2>
+          <h2 id="profile-heading" className="card-title mb-3">Profile</h2>
           <div className="field">
             <label htmlFor="name">Your full name</label>
             <input id="name" maxLength={200} value={form.name} onChange={e => set("name", e.target.value)} placeholder="Enter your name" autoComplete="name" />
@@ -148,9 +146,7 @@ function SettingsForm() {
         </section>
 
         <section id="overseer" className="card card-pad-lg" aria-labelledby="overseer-heading" style={{ scrollMarginTop: 90 }}>
-          <h2 id="overseer-heading" className="card-title">
-            <Users size={18} /> Group overseer
-          </h2>
+          <h2 id="overseer-heading" className="card-title">Group overseer</h2>
           <p className="card-subtitle mb-3">When you send your monthly report, MyReport opens your email or WhatsApp with these details filled in.</p>
           <div className="field">
             <label htmlFor="overseerName">Name</label>
@@ -170,16 +166,12 @@ function SettingsForm() {
         </section>
 
         <section className="card card-pad-lg" aria-labelledby="schedule-heading">
-          <h2 id="schedule-heading" className="card-title">
-            <MapPin size={18} /> Meetings for field service
-          </h2>
+          <h2 id="schedule-heading" className="card-title">Meetings for field service</h2>
           <p className="card-subtitle mb-2">Set the start time for each day your congregation meets.</p>
           <ScheduleEditor schedule={form.congregationSchedule} onChange={s => set("congregationSchedule", s)} />
 
           <div className="field mt-3">
-            <span className="label row" style={{ gap: 6 }}>
-              <CalendarDays size={16} /> Days you like to go
-            </span>
+            <span className="label">Days you like to go</span>
             <DayChips value={form.preferredDays} onChange={d => set("preferredDays", d)} label="Days you like to go" />
           </div>
 
@@ -208,16 +200,14 @@ function SettingsForm() {
             Discard
           </button>
           <button type="submit" className="btn btn-primary" disabled={saving || !dirty} style={{ minWidth: 150 }}>
-            {saving && <span className="spinner spinner-sm" style={{ borderTopColor: "#fff" }} />}
+            {saving && <span className="spinner spinner-sm" />}
             {saving ? "Saving…" : "Save changes"}
           </button>
         </div>
       </form>
 
       <section className="card card-pad-lg mt-3" aria-labelledby="account-heading">
-        <h2 id="account-heading" className="card-title mb-2">
-          <KeyRound size={18} /> Account
-        </h2>
+        <h2 id="account-heading" className="card-title mb-2">Account</h2>
         <div className="row row-wrap" style={{ gap: 12 }}>
           <div className="grow" style={{ flexBasis: 220, minWidth: 0 }}>
             <p className="text-sm muted">Signed in as</p>

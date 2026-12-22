@@ -10,8 +10,8 @@ export default function manifest(): MetadataRoute.Manifest {
     description: "Log your field service each day and send your monthly report in one tap.",
     start_url: "/",
     display: "standalone",
-    background_color: "#f6f5fb",
-    theme_color: "#7c3aed",
+    background_color: "#f3f1eb",
+    theme_color: "#16141a",
     icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }],
   };
 }

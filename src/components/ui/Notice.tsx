@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2, Info, Sparkles } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 
 type Tone = 'info' | 'success' | 'warn' | 'error' | 'brand';
 
@@ -8,7 +8,7 @@ const ICONS: Record<Tone, React.ComponentType<{ size?: number }>> = {
   success: CheckCircle2,
   warn: AlertTriangle,
   error: AlertCircle,
-  brand: Sparkles,
+  brand: Info,
 };
 
 interface NoticeProps {
