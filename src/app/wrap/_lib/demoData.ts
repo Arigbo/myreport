@@ -28,28 +28,25 @@ export function demoReports(year: number): ReportEntry[] {
     const d = new Date(t);
     const weekday = d.getUTCDay();
     const month = d.getUTCMonth();
-    const meeting = weekday === 4 || weekday === 0;
     // Saturdays nearly always, plus a few weekdays; a busier stretch around the spring campaign and autumn.
     const busy = month === 2 || month === 3 || month === 9;
     const goesOut = weekday === 6 ? random() < 0.93 : random() < (busy ? 0.55 : 0.38);
-    if (!goesOut && !meeting) continue;
+    if (!goesOut) continue;
 
-    const studied = goesOut
-      ? DEMO_STUDENTS.filter((_, i) => random() < [0.22, 0.14, 0.1, 0.05][i])
-      : [];
-    const hours = goesOut ? Math.round((1 + random() * (weekday === 6 ? 4 : 2.5)) * 2) / 2 : 0;
+    const studied = DEMO_STUDENTS.filter((_, i) => random() < [0.22, 0.14, 0.1, 0.05][i]);
+    const hours = Math.round((1 + random() * (weekday === 6 ? 4 : 2.5)) * 2) / 2;
     const date = d.toISOString().slice(0, 10);
 
     reports.push({
       id: `demo-${date}`,
       userId: 'demo',
       date,
-      attendance: meeting,
-      attendanceCount: meeting ? 1 : 0,
+      attendance: true,
+      attendanceCount: 1,
       hours,
-      returnVisits: goesOut ? Math.floor(random() * 3.2) : 0,
+      returnVisits: Math.floor(random() * 3.2),
       bibleStudies: studied.length,
-      publications: goesOut ? Math.floor(random() * 4) : 0,
+      publications: Math.floor(random() * 4),
       studentStudyCounts: Object.fromEntries(studied.map(s => [s.id, 1])),
       createdAt: null,
     });

@@ -14,8 +14,7 @@ export function cardStats(stats: WrapStats) {
   list.push({ label: 'Days in service', value: formatNumber(stats.daysOut) });
   list.push({ label: 'Return visits', value: formatNumber(stats.returnVisits) });
   if (stats.studentsCount > 0) list.push({ label: 'Bible students', value: formatNumber(stats.studentsCount) });
-  else list.push({ label: 'Meetings', value: formatNumber(stats.meetings) });
-  if (!stats.showHours) list.push({ label: 'Months active', value: formatNumber(stats.monthsActive) });
+  list.push({ label: 'Months active', value: formatNumber(stats.monthsActive) });
   return list.slice(0, 4);
 }
 

@@ -36,7 +36,6 @@ export interface WrapStats {
   monthsActive: number;
   returnVisits: number;
   publications: number;
-  meetings: number;
   peakStudies: number;
   studentsCount: number;
   studySessions: number;
@@ -70,8 +69,9 @@ const dayStamp = (date: string) => {
 const sessionsOf = (counts?: Record<string, number>) =>
   Object.values(counts || {}).reduce((sum, c) => sum + num(c), 0);
 
-/** A day counts as a day in the ministry when something was done, not only a meeting attended. */
+/** A day in the ministry: "Shared in the ministry" was switched on, or something was recorded. */
 export const isMinistryDay = (r: ReportEntry) =>
+  r.attendance === true ||
   num(r.hours) > 0 ||
   num(r.returnVisits) > 0 ||
   num(r.publications) > 0 ||
@@ -138,7 +138,6 @@ export function computeWrap(input: {
       if (num(c) > 0) studentSessions.set(id, (studentSessions.get(id) || 0) + num(c));
     });
 
-  let meetings = 0;
   let peakStudies = 0;
 
   const monthly: MonthStat[] = MONTHS.map((name, index) => {
@@ -152,7 +151,6 @@ export function computeWrap(input: {
         stat.hours += num(r.hours);
         stat.returnVisits += num(r.returnVisits);
         stat.publications += num(r.publications);
-        meetings += num(r.attendanceCount) || (r.attendance ? 1 : 0);
         peakStudies = Math.max(peakStudies, num(r.bibleStudies));
         addSessions(r.studentStudyCounts);
         if (isMinistryDay(r)) stat.days += 1;
@@ -163,7 +161,8 @@ export function computeWrap(input: {
         stat.hours = num(totals.hours);
         stat.returnVisits = num(totals.returnVisits);
         stat.publications = num(totals.publications);
-        meetings += num(totals.attendanceCount) || (totals.attendance ? 1 : 0);
+        // Days marked "Shared in the ministry" that month.
+        stat.days = num(totals.attendanceCount) || (totals.attendance ? 1 : 0);
         peakStudies = Math.max(peakStudies, num(totals.bibleStudies));
         addSessions(totals.studentStudyCounts);
       }
@@ -213,11 +212,10 @@ export function computeWrap(input: {
     showHours,
     hasData: active.length > 0,
     totalHours: Math.round(monthly.reduce((s, m) => s + m.hours, 0) * 10) / 10,
-    daysOut: ministryDays.length,
+    daysOut: monthly.reduce((s, m) => s + m.days, 0),
     monthsActive: active.length,
     returnVisits: monthly.reduce((s, m) => s + m.returnVisits, 0),
     publications: monthly.reduce((s, m) => s + m.publications, 0),
-    meetings,
     peakStudies,
     studentsCount: studentSessions.size,
     studySessions: [...studentSessions.values()].reduce((s, c) => s + c, 0),

@@ -46,6 +46,8 @@ interface ScrollFloatProps {
   distance?: number;
   stretch?: number;
   smoothing?: number;
+  /** false: play the animation once when the text scrolls into view, instead of tying it to the scroll position. */
+  scrub?: boolean;
 }
 
 const clampToScroll = (position: string) =>
@@ -98,7 +100,8 @@ const ScrollFloat: React.FC<ScrollFloatProps> = ({
   stagger = 0.03,
   distance = 120,
   stretch = 2.3,
-  smoothing = 0
+  smoothing = 0,
+  scrub = true
 }) => {
   const containerRef = useRef<HTMLHeadingElement>(null);
   const textRef = useRef<HTMLSpanElement>(null);
@@ -170,14 +173,16 @@ const ScrollFloat: React.FC<ScrollFloatProps> = ({
 
     mm.add('(prefers-reduced-motion: no-preference)', () => {
       const timeline = gsap.timeline({
-        scrollTrigger: {
-          trigger: el,
-          scroller,
-          start: scrollStart,
-          end: clampToScroll(scrollEnd),
-          scrub: smoothing > 0 ? smoothing : true,
-          invalidateOnRefresh: true
-        }
+        scrollTrigger: scrub
+          ? {
+              trigger: el,
+              scroller,
+              start: scrollStart,
+              end: clampToScroll(scrollEnd),
+              scrub: smoothing > 0 ? smoothing : true,
+              invalidateOnRefresh: true
+            }
+          : { trigger: el, scroller, start: 'top 85%', once: true }
       });
       const add = (fromVars: gsap.TweenVars, toVars: gsap.TweenVars) => {
         gsap.set(targets, { willChange: 'opacity, transform', ...fromVars });
@@ -274,7 +279,8 @@ const ScrollFloat: React.FC<ScrollFloatProps> = ({
     stagger,
     distance,
     stretch,
-    smoothing
+    smoothing,
+    scrub
   ]);
 
   return (

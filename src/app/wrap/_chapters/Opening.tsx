@@ -77,10 +77,10 @@ export default function Opening({ stats, started }: { stats: WrapStats; started:
       </div>
 
       <div className={styles.floatBlock}>
-        <ScrollFloat effect="blur" textClassName={styles.floatText} stagger={0.02}>
+        <ScrollFloat effect="blur" scrub={false} textClassName={styles.floatText} stagger={0.02}>
           Some mornings were easy.
         </ScrollFloat>
-        <ScrollFloat effect="blur" textClassName={styles.floatText} stagger={0.02}>
+        <ScrollFloat effect="blur" scrub={false} textClassName={styles.floatText} stagger={0.02}>
           Some mornings, you went anyway.
         </ScrollFloat>
       </div>

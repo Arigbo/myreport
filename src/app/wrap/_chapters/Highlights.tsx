@@ -102,8 +102,9 @@ export default function Highlights({ stats }: { stats: WrapStats }) {
           gsap.from(card.querySelector('[data-highlight-value]'), {
             yPercent: 70,
             opacity: 0,
+            duration: 0.8,
             ease: 'power2.out',
-            scrollTrigger: { trigger: card, containerAnimation: reel, start: 'left 85%', end: 'left 35%', scrub: true },
+            scrollTrigger: { trigger: card, containerAnimation: reel, start: 'left 85%', once: true },
           });
           gsap.from(card, {
             rotate: 6,
