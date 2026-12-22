@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { auth, db } from "@/lib/firebase";
 import { onAuthStateChanged, User as FirebaseUser } from "firebase/auth";
 import {
@@ -28,6 +28,7 @@ import type {
   UserProfile,
 } from "@/lib/types";
 import { newSessionId } from "@/lib/study";
+import { dropDeletedStudents } from "@/lib/reportTotals";
 
 export type {
   Role,
@@ -53,7 +54,7 @@ interface AppContextType {
   sentMonths: string[];
   /** Sign-in state and profile are known. */
   isInitialized: boolean;
-  /** The first batch of each collection has arrived (until then, lists are empty because they're loading). */
+  /** Logs and students have both arrived (until then, lists are empty because they're loading). */
   reportsLoaded: boolean;
   studentsLoaded: boolean;
   updateUser: (profile: Partial<UserProfile>) => Promise<void>;
@@ -92,19 +93,37 @@ const emptyProfile = (email: string): UserProfile => ({
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
-  const [reports, setReports] = useState<ReportEntry[]>([]);
+  /** Logs exactly as stored. */
+  const [rawReports, setRawReports] = useState<ReportEntry[]>([]);
   const [bibleStudents, setBibleStudents] = useState<BibleStudent[]>([]);
   const [sentReports, setSentReports] = useState<SentReport[]>([]);
   const [isInitialized, setIsInitialized] = useState(false);
   const [reportsLoaded, setReportsLoaded] = useState(false);
   const [studentsLoaded, setStudentsLoaded] = useState(false);
+  /** The student list really loaded (not just failed), so it can be trusted to say who was deleted. */
+  const [studentsOk, setStudentsOk] = useState(false);
   const listeners = useRef<Unsubscribe[]>([]);
 
   // Latest state for the async helpers below.
   const studentsRef = useRef(bibleStudents);
+  /**
+   * Logs as the app shows them: students who have since been deleted are left out, so they don't show up as
+   * unnamed entries or count towards Bible studies. (Reports already sent keep the totals that were sent.)
+   */
+  const reports = useMemo(() => {
+    if (!studentsLoaded || !studentsOk) return rawReports;
+    const known = new Set(bibleStudents.map((s) => s.id));
+    return rawReports.map((r) => {
+      const cleaned = dropDeletedStudents(r.studentStudyCounts, known);
+      return cleaned ? { ...r, studentStudyCounts: cleaned.counts, bibleStudies: cleaned.studied } : r;
+    });
+  }, [rawReports, bibleStudents, studentsLoaded, studentsOk]);
+
   const reportsRef = useRef(reports);
+  const rawReportsRef = useRef(rawReports);
   studentsRef.current = bibleStudents;
   reportsRef.current = reports;
+  rawReportsRef.current = rawReports;
 
   useEffect(() => {
     const stopListening = () => {
@@ -115,11 +134,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser) => {
       stopListening();
       setFbUser(firebaseUser);
-      setReports([]);
+      setRawReports([]);
       setBibleStudents([]);
       setSentReports([]);
       setReportsLoaded(false);
       setStudentsLoaded(false);
+      setStudentsOk(false);
 
       if (!firebaseUser) {
         setUser(null);
@@ -167,7 +187,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         onSnapshot(
           query(collection(db, "reports"), where("userId", "==", uid), orderBy("date", "desc")),
           (snapshot) => {
-            setReports(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as ReportEntry));
+            setRawReports(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as ReportEntry));
             setReportsLoaded(true);
           },
           (err) => {
@@ -182,6 +202,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           query(collection(db, "bible_students"), where("userId", "==", uid), orderBy("name", "asc")),
           (snapshot) => {
             setBibleStudents(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as BibleStudent));
+            setStudentsOk(true);
             setStudentsLoaded(true);
           },
           (err) => {
@@ -297,9 +318,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await updateDoc(doc(db, "bible_students", id), changes);
   };
 
+  /** Deletes a student and takes them off the daily logs of months that haven't been sent. */
   const deleteBibleStudent = async (id: string) => {
     requireUser();
     await deleteDoc(doc(db, "bible_students", id));
+    await Promise.all(
+      rawReportsRef.current
+        .filter((r) => r.studentStudyCounts && id in r.studentStudyCounts && !isMonthLocked(r.date))
+        .map((r) => {
+          const counts = { ...r.studentStudyCounts };
+          delete counts[id];
+          return updateDoc(doc(db, "reports", r.id), {
+            studentStudyCounts: counts,
+            bibleStudies: Object.keys(counts).filter((k) => counts[k] > 0).length,
+          });
+        }),
+    );
   };
 
   const writeSessions = (studentId: string, sessions: StudySession[]) =>
@@ -441,7 +475,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         sentReports,
         sentMonths,
         isInitialized,
-        reportsLoaded,
+        reportsLoaded: reportsLoaded && studentsLoaded,
         studentsLoaded,
         updateUser,
         addReport,

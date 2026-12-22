@@ -8,9 +8,10 @@ import StudentFormModal from '@/components/StudentFormModal';
 import { useApp } from '@/context/AppContext';
 import { formatRange, latestSession } from '@/lib/study';
 import { currentMonthStr, formatDate } from '@/lib/dates';
+import { deleteImpact } from '@/lib/students';
 
 export default function StudentsPage() {
-  const { bibleStudents, studentsLoaded, addBibleStudent, deleteBibleStudent } = useApp();
+  const { bibleStudents, studentsLoaded, addBibleStudent, deleteBibleStudent, reports, isMonthLocked } = useApp();
   const [isAdding, setIsAdding] = useState(false);
   const [search, setSearch] = useState('');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -126,7 +127,12 @@ export default function StudentsPage() {
                 <Trash2 size={26} />
               </div>
               <h3 style={{ marginBottom: 10 }}>Remove {toDelete.name}?</h3>
-              <p style={{ color: 'var(--text-muted)', marginBottom: 24 }}>Their details and study history will be deleted. This can&apos;t be undone.</p>
+              <p style={{ color: 'var(--text-muted)', marginBottom: deleteImpact(toDelete.id, reports, isMonthLocked) ? 12 : 24 }}>
+                Their details and study history will be deleted. This can&apos;t be undone.
+              </p>
+              {deleteImpact(toDelete.id, reports, isMonthLocked) && (
+                <div className="notice warn" style={{ marginBottom: 20, textAlign: 'left' }}>{deleteImpact(toDelete.id, reports, isMonthLocked)}</div>
+              )}
               <div style={{ display: 'flex', gap: 12 }}>
                 <button onClick={() => setDeleteConfirmId(null)} className="btn btn-outline" style={{ flex: 1 }}>Cancel</button>
                 <button

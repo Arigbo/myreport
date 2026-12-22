@@ -13,6 +13,7 @@ import { useApp, type LogResult, type StudyDraft } from '@/context/AppContext';
 import type { StudySession } from '@/lib/types';
 import { formatRange, materialLabel, sortSessions } from '@/lib/study';
 import { currentMonthStr, formatDate, monthLabel } from '@/lib/dates';
+import { deleteImpact } from '@/lib/students';
 
 const LOG_MESSAGE: Record<LogResult, string> = {
   created: 'Study saved, and a daily log was created for that day.',
@@ -25,6 +26,7 @@ function StudentDetails() {
   const router = useRouter();
   const {
     bibleStudents, studentsLoaded, recordStudy, updateStudySession, deleteStudySession, updateBibleStudent, deleteBibleStudent,
+    reports, isMonthLocked,
   } = useApp();
   const student = bibleStudents.find(s => s.id === id);
 
@@ -288,7 +290,7 @@ function StudentDetails() {
       {confirmDeleteStudent && (
         <ConfirmDialog
           title={`Remove ${student.name}?`}
-          body="Their details and study history will be deleted. Reports you've already logged keep their numbers."
+          body={`Their details and study history will be deleted. ${deleteImpact(student.id, reports, isMonthLocked) || 'Reports you’ve already sent keep the numbers you sent.'}`}
           confirmLabel="Remove"
           onCancel={() => setConfirmDeleteStudent(false)}
           onConfirm={async () => {

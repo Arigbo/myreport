@@ -7,6 +7,7 @@ import { db } from '@/lib/firebase';
 import { useApp, type BibleStudent, type ReportEntry } from '@/context/AppContext';
 import WrapExperience from './_components/WrapExperience';
 import { availableYears, computeWrap, type SentMonth } from './_lib/computeWrap';
+import { dropDeletedStudents } from '@/lib/reportTotals';
 import { DEMO_PROFILE, DEMO_STUDENTS, demoReports } from './_lib/demoData';
 import styles from './wrap.module.css';
 
@@ -53,9 +54,23 @@ function WrapRoute() {
     Promise.all([getDocs(mine('reports')), getDocs(mine('sent_reports')), getDocs(mine('bible_students'))])
       .then(([reports, sent, students]) => {
         if (cancelled) return;
+        // Students who have been deleted are left out, so the wrap matches the reports page.
+        const known = new Set(students.docs.map(d => d.id));
         setData({
-          reports: reports.docs.map(d => ({ id: d.id, ...d.data() }) as ReportEntry),
-          sent: sent.docs.map(d => d.data() as SentMonth).filter(s => typeof s.month === 'string'),
+          reports: reports.docs.map(d => {
+            const r = { id: d.id, ...d.data() } as ReportEntry;
+            const cleaned = dropDeletedStudents(r.studentStudyCounts, known);
+            return cleaned ? { ...r, studentStudyCounts: cleaned.counts, bibleStudies: cleaned.studied } : r;
+          }),
+          sent: sent.docs
+            .map(d => d.data() as SentMonth)
+            .filter(s => typeof s.month === 'string')
+            .map(s => {
+              const cleaned = s.totals ? dropDeletedStudents(s.totals.studentStudyCounts, known) : null;
+              if (!cleaned || !s.totals) return s;
+              const bibleStudies = Math.max(cleaned.studied, (Number(s.totals.bibleStudies) || 0) - cleaned.removed);
+              return { ...s, totals: { ...s.totals, studentStudyCounts: cleaned.counts, bibleStudies } };
+            }),
           students: students.docs.map(d => ({ id: d.id, name: String(d.data().name || '') })),
         });
       })
