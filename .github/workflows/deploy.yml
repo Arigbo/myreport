@@ -1,0 +1,107 @@
+# Builds MyReport as a static site and deploys it to Firebase Hosting (free Spark plan).
+#   • Push to main  → deploys the live site (https://my-report-a6a50.web.app) and the Firestore rules.
+#   • Pull request  → deploys a temporary preview and comments its link on the PR.
+#
+# One-time setup: add the repository secret FIREBASE_SERVICE_ACCOUNT_MY_REPORT_A6A50
+# (a service-account JSON key for the my-report-a6a50 project). See the steps in the PR description.
+
+name: Deploy to Firebase Hosting
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+
+concurrency:
+  group: deploy-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FIREBASE_PROJECT_ID: my-report-a6a50
+  # Firebase web config. This is public by design (it ships inside the site's JavaScript);
+  # access to data is controlled by firestore.rules, not by these values.
+  NEXT_PUBLIC_FIREBASE_API_KEY: AIzaSyCetlG90M-ucHkcVz9CT0G9vqkBWKJy63c
+  NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: my-report-a6a50.firebaseapp.com
+  NEXT_PUBLIC_FIREBASE_PROJECT_ID: my-report-a6a50
+  NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: my-report-a6a50.firebasestorage.app
+  NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: "118347723036"
+  NEXT_PUBLIC_FIREBASE_APP_ID: 1:118347723036:web:c43fde47e9a959b7fc0ad9
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Pull requests from forks don't get secrets, so they can't deploy a preview.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build static site
+        run: npm run build
+
+      # Checks the secret is a whole service-account key file. Prints no part of the key.
+      - name: Check the service-account secret
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MY_REPORT_A6A50 }}
+        run: |
+          node -e '
+            const name = "FIREBASE_SERVICE_ACCOUNT_MY_REPORT_A6A50";
+            const raw = (process.env.SA || "").trim();
+            const fail = (msg) => { console.log(`::error::${msg}`); process.exit(1); };
+            if (!raw) fail(`Add the ${name} secret (Settings → Secrets and variables → Actions) to deploy.`);
+            if (!raw.startsWith("{") || !raw.endsWith("}"))
+              fail(`The ${name} secret must be the whole key file: it should start with { and end with }. Copy the file again, from the first { to the last }, and update the secret.`);
+            let sa;
+            try { sa = JSON.parse(raw); } catch (e) {
+              const at = /position (\d+)/.exec(String(e.message));
+              fail(`The ${name} secret is not a valid key file${at ? ` (it breaks at character ${Number(at[1]) + 1})` : ""}. Copy the whole file again and update the secret.`);
+            }
+            if (sa.type !== "service_account" || !sa.private_key || !sa.client_email)
+              fail(`The ${name} secret is JSON but not a service-account key. Create a JSON key under Service accounts → Keys and paste that file.`);
+            if (sa.project_id !== process.env.FIREBASE_PROJECT_ID)
+              fail(`The key belongs to a different Firebase project, not ${process.env.FIREBASE_PROJECT_ID}.`);
+            console.log("Service-account key looks right.");
+          '
+
+      - name: Deploy preview (pull request)
+        if: github.event_name == 'pull_request'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MY_REPORT_A6A50 }}
+          projectId: ${{ env.FIREBASE_PROJECT_ID }}
+          expires: 7d
+
+      - name: Deploy live site
+        if: github.event_name != 'pull_request'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MY_REPORT_A6A50 }}
+          projectId: ${{ env.FIREBASE_PROJECT_ID }}
+          channelId: live
+
+      # Runs after the site is live, so a missing permission here can't block the site deploy.
+      - name: Deploy Firestore rules and indexes
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MY_REPORT_A6A50 }}
+        run: |
+          printf '%s' "$SA" > "$RUNNER_TEMP/sa.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
+          npx --yes firebase-tools@latest deploy --only firestore --project "$FIREBASE_PROJECT_ID" --non-interactive
+          rm -f "$RUNNER_TEMP/sa.json"

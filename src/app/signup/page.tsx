@@ -4,11 +4,12 @@ import React, { useState } from 'react';
 import { auth, db } from '@/lib/firebase';
 import { createUserWithEmailAndPassword } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
+import { authErrorMessage } from '@/lib/authErrors';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { 
-  User, Mail, Lock, Shield, ChevronRight, ChevronLeft, 
-  UserCheck, Bell, Calendar, Clock, MapPin, X
+  User, Mail, Lock, ChevronRight, ChevronLeft,
+  UserCheck, Calendar, MapPin, X, Phone
 } from 'lucide-react';
 
 export default function SignUp() {
@@ -20,7 +21,7 @@ export default function SignUp() {
     role: 'baptised',
     overseerName: '',
     overseerEmail: '',
-    emailRemindersEnabled: false
+    overseerPhone: ''
   });
 
   const [schedule, setSchedule] = useState<{ day: string, startTime: string }[]>([]);
@@ -33,12 +34,16 @@ export default function SignUp() {
   const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
   const handleNext = () => {
-    if (step === 1 && (!formData.name || !formData.email || !formData.password)) {
+    if (step === 1 && (!formData.name.trim() || !formData.email.trim() || !formData.password)) {
       setError('Please fill in all personal details.');
       return;
     }
-    if (step === 2 && (!formData.overseerName || !formData.overseerEmail)) {
-      setError('Please fill in overseer details.');
+    if (step === 1 && formData.password.length < 6) {
+      setError('Choose a password with at least 6 characters.');
+      return;
+    }
+    if (step === 2 && formData.overseerEmail && !/^\S+@\S+\.\S+$/.test(formData.overseerEmail.trim())) {
+      setError("The overseer's email address doesn't look right.");
       return;
     }
     setError('');
@@ -76,24 +81,24 @@ export default function SignUp() {
     setError('');
 
     try {
-      const userCredential = await createUserWithEmailAndPassword(auth, formData.email, formData.password);
+      const userCredential = await createUserWithEmailAndPassword(auth, formData.email.trim(), formData.password);
       const user = userCredential.user;
 
       await setDoc(doc(db, 'users', user.uid), {
-        name: formData.name,
+        name: formData.name.trim(),
+        email: user.email || formData.email.trim(),
         role: formData.role,
-        overseerName: formData.overseerName,
-        overseerEmail: formData.overseerEmail,
+        overseerName: formData.overseerName.trim(),
+        overseerEmail: formData.overseerEmail.trim(),
+        overseerPhone: formData.overseerPhone.trim(),
         congregationSchedule: schedule,
         preferredDays: preferredDays,
-        notificationsEnabled: false,
-        emailRemindersEnabled: formData.emailRemindersEnabled,
         createdAt: new Date().toISOString()
       });
 
       router.push('/');
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(authErrorMessage(err));
       setStep(1); // Go back to start if auth fails
     } finally {
       setLoading(false);
@@ -172,7 +177,7 @@ export default function SignUp() {
                 value={formData.role}
                 onChange={(e) => setFormData({...formData, role: e.target.value})}
               >
-                <option value="baptised">Baptised Publisher</option>
+                <option value="baptised">Publisher</option>
                 <option value="auxiliary">Auxiliary Pioneer</option>
                 <option value="regular">Regular Pioneer</option>
                 <option value="special">Special Pioneer</option>
@@ -186,6 +191,9 @@ export default function SignUp() {
 
         {step === 2 && (
           <div className="animate-fade">
+            <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', marginBottom: '20px' }}>
+              Used to send your monthly report by email or WhatsApp. You can skip this and add it later in Settings.
+            </p>
             <div className="form-group" style={{ marginBottom: '20px' }}>
               <label>Group Overseer's Name</label>
               <div style={{ position: 'relative' }}>
@@ -199,7 +207,7 @@ export default function SignUp() {
                 />
               </div>
             </div>
-            <div className="form-group" style={{ marginBottom: '32px' }}>
+            <div className="form-group" style={{ marginBottom: '20px' }}>
               <label>Overseer's Email Address</label>
               <div style={{ position: 'relative' }}>
                 <Mail size={18} style={{ position: 'absolute', left: '16px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
@@ -208,6 +216,19 @@ export default function SignUp() {
                   placeholder="overseer@example.com" 
                   value={formData.overseerEmail}
                   onChange={(e) => setFormData({...formData, overseerEmail: e.target.value})}
+                  style={{ paddingLeft: '48px' }}
+                />
+              </div>
+            </div>
+            <div className="form-group" style={{ marginBottom: '32px' }}>
+              <label>Overseer's WhatsApp Number</label>
+              <div style={{ position: 'relative' }}>
+                <Phone size={18} style={{ position: 'absolute', left: '16px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
+                <input
+                  type="tel"
+                  placeholder="+234 801 234 5678"
+                  value={formData.overseerPhone}
+                  onChange={(e) => setFormData({...formData, overseerPhone: e.target.value})}
                   style={{ paddingLeft: '48px' }}
                 />
               </div>
@@ -285,25 +306,9 @@ export default function SignUp() {
               </div>
             </div>
 
-            <div style={{ backgroundColor: 'var(--secondary)', padding: '16px', borderRadius: '12px', marginBottom: '32px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <Bell size={20} color="var(--primary)" />
-                  <div>
-                    <p style={{ fontSize: '0.875rem', fontWeight: 600 }}>Email Alerts</p>
-                    <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Remind me 1 hour before start time</p>
-                  </div>
-                </div>
-                <label className="switch">
-                  <input 
-                    type="checkbox" 
-                    checked={formData.emailRemindersEnabled}
-                    onChange={(e) => setFormData({...formData, emailRemindersEnabled: e.target.checked})}
-                  />
-                  <span className="slider round"></span>
-                </label>
-              </div>
-            </div>
+            <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginBottom: '24px' }}>
+              After signing up, you can add these times to your phone's calendar from Settings to get reminders.
+            </p>
 
             <div style={{ display: 'flex', gap: '12px' }}>
               <button onClick={handlePrev} className="btn btn-outline" style={{ flex: 1 }}>
@@ -317,7 +322,7 @@ export default function SignUp() {
         )}
 
         <p style={{ textAlign: 'center', marginTop: '32px', fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-          Already have an account? <a href="/login" style={{ color: 'var(--primary)', fontWeight: 600 }}>Login</a>
+          Already have an account? <Link href="/login" style={{ color: 'var(--primary)', fontWeight: 600 }}>Login</Link>
         </p>
       </div>
     </div>

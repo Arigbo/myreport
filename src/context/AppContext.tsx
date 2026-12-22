@@ -1,12 +1,10 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { auth, db } from "@/lib/firebase";
 import { onAuthStateChanged, User as FirebaseUser } from "firebase/auth";
 import {
   doc,
-  getDoc,
-  getDocs,
   setDoc,
   updateDoc,
   collection,
@@ -16,416 +14,421 @@ import {
   addDoc,
   deleteDoc,
   orderBy,
+  runTransaction,
   serverTimestamp,
-  Timestamp,
+  type Unsubscribe,
 } from "firebase/firestore";
+import type {
+  BibleStudent,
+  MonthTotals,
+  ReportEntry,
+  SentReport,
+  SentVia,
+  StudySession,
+  UserProfile,
+} from "@/lib/types";
+import { newSessionId } from "@/lib/study";
 
-export type Role = "baptised" | "auxiliary" | "regular" | "special";
+export type {
+  Role,
+  ReportEntry,
+  UserProfile,
+  BibleStudent,
+  StudySession,
+  SentReport,
+  MonthTotals,
+} from "@/lib/types";
 
-export interface ReportEntry {
-  id: string;
-  userId: string;
-  date: string;
-  attendance: boolean;
-  hours: number;
-  returnVisits: number;
-  bibleStudies: number;
-  publications: number;
-  attendanceCount?: number;
-  attendanceDates?: string;
-  studentStudyCounts?: Record<string, number>;
-  createdAt: any;
-}
+/** What a study session needs before it is saved; ids and timestamps are filled in. */
+export type StudyDraft = Omit<StudySession, "id" | "createdAt" | "reportId"> & { id?: string };
 
-export interface UserProfile {
-  name: string;
-  role: Role;
-  overseerName: string;
-  overseerEmail: string;
-  congregationSchedule: {
-    day: string;
-    startTime: string;
-  }[];
-  preferredDays: string[];
-  notificationsEnabled: boolean;
-  emailRemindersEnabled?: boolean;
-  fcmToken?: string;
-  email?: string;
-}
-
-export interface BibleStudent {
-  id: string;
-  userId: string;
-  name: string;
-  meetingDays: string[];
-  phoneNumber?: string;
-  isWhatsApp?: boolean;
-  createdAt: any;
-}
+export type LogResult = "created" | "updated" | "locked";
 
 interface AppContextType {
   user: UserProfile | null;
   fbUser: FirebaseUser | null;
   reports: ReportEntry[];
   bibleStudents: BibleStudent[];
+  sentReports: SentReport[];
+  sentMonths: string[];
+  /** Sign-in state and profile are known. */
+  isInitialized: boolean;
+  /** The first batch of each collection has arrived (until then, lists are empty because they're loading). */
+  reportsLoaded: boolean;
+  studentsLoaded: boolean;
   updateUser: (profile: Partial<UserProfile>) => Promise<void>;
-  addReport: (
-    report: Omit<ReportEntry, "id" | "userId" | "createdAt">,
-  ) => Promise<ReportEntry | null>;
+  addReport: (report: Omit<ReportEntry, "id" | "userId" | "createdAt">) => Promise<ReportEntry>;
   updateReport: (id: string, report: Partial<ReportEntry>) => Promise<void>;
   deleteReport: (id: string) => Promise<void>;
-  addBibleStudent: (
-    student: Omit<BibleStudent, "id" | "userId" | "createdAt">,
-  ) => Promise<void>;
+  addBibleStudent: (student: Omit<BibleStudent, "id" | "userId" | "createdAt">) => Promise<string | null>;
+  updateBibleStudent: (id: string, changes: Partial<Omit<BibleStudent, "id" | "userId">>) => Promise<void>;
   deleteBibleStudent: (id: string) => Promise<void>;
-  isInitialized: boolean;
+  /** Records a study from the student's page and adds it to that day's log (creating one if needed). */
+  recordStudy: (studentId: string, draft: StudyDraft) => Promise<LogResult>;
+  /** Edits a study's details (not its date). */
+  updateStudySession: (studentId: string, session: StudySession) => Promise<void>;
+  /** Removes a study, and takes the student off that day's log if nothing else links them to it. */
+  deleteStudySession: (studentId: string, sessionId: string) => Promise<void>;
+  /** Keeps a daily log's study sessions in line with the students selected on it. */
+  syncLogSessions: (reportId: string, date: string, drafts: Record<string, StudyDraft | null>) => Promise<void>;
   isMonthLocked: (dateStr: string) => boolean;
-  finalizeMonth: (
-    month: string,
-    newlyAddedReport?: ReportEntry,
-  ) => Promise<void>;
-  finalizeMonthWithTotals: (month: string, totals: any) => Promise<void>;
-  sentMonths: string[];
+  markMonthSent: (month: string, totals: MonthTotals, via: SentVia) => Promise<void>;
+  reopenMonth: (month: string) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
+
+const emptyProfile = (email: string): UserProfile => ({
+  name: "",
+  role: "baptised",
+  overseerName: "",
+  overseerEmail: "",
+  overseerPhone: "",
+  congregationSchedule: [],
+  preferredDays: [],
+  email,
+});
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [reports, setReports] = useState<ReportEntry[]>([]);
   const [bibleStudents, setBibleStudents] = useState<BibleStudent[]>([]);
+  const [sentReports, setSentReports] = useState<SentReport[]>([]);
   const [isInitialized, setIsInitialized] = useState(false);
-  const [sentMonths, setSentMonths] = useState<string[]>([]);
+  const [reportsLoaded, setReportsLoaded] = useState(false);
+  const [studentsLoaded, setStudentsLoaded] = useState(false);
+  const listeners = useRef<Unsubscribe[]>([]);
+
+  // Latest state for the async helpers below.
+  const studentsRef = useRef(bibleStudents);
+  const reportsRef = useRef(reports);
+  studentsRef.current = bibleStudents;
+  reportsRef.current = reports;
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+    const stopListening = () => {
+      listeners.current.forEach((unsub) => unsub());
+      listeners.current = [];
+    };
+
+    const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser) => {
+      stopListening();
       setFbUser(firebaseUser);
-      if (firebaseUser) {
-        // Fetch profile
-        const userRef = doc(db, "users", firebaseUser.uid);
-        const userSnap = await getDoc(userRef);
-        if (userSnap.exists()) {
-          const data = userSnap.data() as UserProfile;
-          setUser(data);
-          if (firebaseUser.email && data.email !== firebaseUser.email) {
-            updateDoc(userRef, { email: firebaseUser.email }).catch(() => {});
-          }
-        } else {
-          // Initialize profile if not exists
-          const initialProfile: UserProfile = {
-            name: "",
-            role: "baptised",
-            overseerName: "",
-            overseerEmail: "",
-            congregationSchedule: [],
-            preferredDays: [],
-            notificationsEnabled: false,
-            emailRemindersEnabled: false,
-            email: firebaseUser.email || "",
-          };
-          await setDoc(userRef, initialProfile);
-          setUser(initialProfile);
-        }
+      setReports([]);
+      setBibleStudents([]);
+      setSentReports([]);
+      setReportsLoaded(false);
+      setStudentsLoaded(false);
 
-        // Fetch reports
-        const reportsQuery = query(
-          collection(db, "reports"),
-          where("userId", "==", firebaseUser.uid),
-          orderBy("date", "desc"),
-        );
-
-        const unsubReports = onSnapshot(
-          reportsQuery,
-          (snapshot) => {
-            const reportsData = snapshot.docs.map(
-              (doc) =>
-                ({
-                  id: doc.id,
-                  ...doc.data(),
-                }) as ReportEntry,
-            );
-            setReports(reportsData);
-          },
-          (err) => console.error("Reports listener error:", err),
-        );
-
-        // Fetch Bible Students
-        const studentsQuery = query(
-          collection(db, "bible_students"),
-          where("userId", "==", firebaseUser.uid),
-          orderBy("name", "asc"),
-        );
-
-        const unsubStudents = onSnapshot(
-          studentsQuery,
-          (snapshot) => {
-            const studentsData = snapshot.docs.map(
-              (doc) =>
-                ({
-                  id: doc.id,
-                  ...doc.data(),
-                }) as BibleStudent,
-            );
-            setBibleStudents(studentsData);
-          },
-          (err) => console.error("Students listener error:", err),
-        );
-
-        // Fetch sent months — read the 'month' field, not the doc ID
-        const sentQuery = query(
-          collection(db, "sent_reports"),
-          where("userId", "==", firebaseUser.uid),
-        );
-        const unsubSent = onSnapshot(sentQuery, (snapshot) => {
-          const months = snapshot.docs
-            .map((d) => d.data().month as string)
-            .filter(Boolean);
-          setSentMonths(months);
-        });
-
-        setIsInitialized(true);
-        return () => {
-          unsubReports();
-          unsubStudents();
-          unsubSent();
-        };
-      } else {
+      if (!firebaseUser) {
         setUser(null);
-        setReports([]);
-        setBibleStudents([]);
-        setSentMonths([]);
         setIsInitialized(true);
+        return;
       }
+
+      setIsInitialized(false);
+      const uid = firebaseUser.uid;
+      const userRef = doc(db, "users", uid);
+
+      // Profile: live, so a profile written by the sign-up page (or another device) shows up at once.
+      listeners.current.push(
+        onSnapshot(
+          userRef,
+          (snap) => {
+            if (snap.exists()) {
+              const data = snap.data() as UserProfile;
+              setUser({ ...emptyProfile(firebaseUser.email || ""), ...data });
+              setIsInitialized(true);
+              if (firebaseUser.email && data.email !== firebaseUser.email) {
+                updateDoc(userRef, { email: firebaseUser.email }).catch(() => {});
+              }
+            } else {
+              // Create a starter profile, unless sign-up gets there first.
+              runTransaction(db, async (tx) => {
+                const current = await tx.get(userRef);
+                if (!current.exists()) tx.set(userRef, emptyProfile(firebaseUser.email || ""));
+              }).catch((err) => {
+                console.error("Could not create profile:", err);
+                setUser(emptyProfile(firebaseUser.email || ""));
+                setIsInitialized(true);
+              });
+            }
+          },
+          (err) => {
+            console.error("Profile listener error:", err);
+            setUser(emptyProfile(firebaseUser.email || ""));
+            setIsInitialized(true);
+          },
+        ),
+      );
+
+      listeners.current.push(
+        onSnapshot(
+          query(collection(db, "reports"), where("userId", "==", uid), orderBy("date", "desc")),
+          (snapshot) => {
+            setReports(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as ReportEntry));
+            setReportsLoaded(true);
+          },
+          (err) => {
+            console.error("Reports listener error:", err);
+            setReportsLoaded(true);
+          },
+        ),
+      );
+
+      listeners.current.push(
+        onSnapshot(
+          query(collection(db, "bible_students"), where("userId", "==", uid), orderBy("name", "asc")),
+          (snapshot) => {
+            setBibleStudents(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as BibleStudent));
+            setStudentsLoaded(true);
+          },
+          (err) => {
+            console.error("Students listener error:", err);
+            setStudentsLoaded(true);
+          },
+        ),
+      );
+
+      listeners.current.push(
+        onSnapshot(
+          query(collection(db, "sent_reports"), where("userId", "==", uid)),
+          (snapshot) => {
+            setSentReports(
+              snapshot.docs
+                .map((d) => ({ id: d.id, ...d.data() }) as SentReport)
+                .filter((r) => !!r.month)
+                .sort((a, b) => b.month.localeCompare(a.month)),
+            );
+          },
+          (err) => console.error("Sent reports listener error:", err),
+        ),
+      );
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubscribeAuth();
+      stopListening();
+    };
   }, []);
 
-  const addBibleStudent = async (
-    student: Omit<BibleStudent, "id" | "userId" | "createdAt">,
-  ) => {
-    if (!fbUser) return;
-    await addDoc(collection(db, "bible_students"), {
-      ...student,
-      userId: fbUser.uid,
-      createdAt: serverTimestamp(),
-    });
-  };
+  const sentMonths = sentReports.map((r) => r.month);
 
-  const deleteBibleStudent = async (id: string) => {
-    if (!fbUser) return;
-    await deleteDoc(doc(db, "bible_students", id));
-  };
+  const isMonthLocked = useCallback(
+    (dateStr: string) => sentMonths.includes(dateStr.slice(0, 7)),
+    [sentMonths],
+  );
 
-  // Note: Automatic finalization of past months is handled by the Cloud Function
-  // (autoFinalizeMonthlyReports) which runs on the 1st of each month.
-  // The client side only finalizes when the user explicitly confirms on the preview page.
-
-  const finalizeMonth = async (
-    month: string,
-    newlyAddedReport?: ReportEntry,
-  ) => {
-    if (!fbUser) return;
-
-    console.log(`Finalizing month: ${month}`);
-
-    // Fetch user reports
-    const reportsRef = collection(db, "reports");
-    const q = query(reportsRef, where("userId", "==", fbUser.uid));
-    const snap = await getDocs(q);
-
-    let monthReports = snap.docs
-      .map((doc) => ({ id: doc.id, ...doc.data() }) as ReportEntry)
-      .filter((r) => r.date.startsWith(month));
-
-    // Ensure the report we just added is included, even if Firestore index is lagging
-    if (newlyAddedReport && newlyAddedReport.date.startsWith(month)) {
-      if (!monthReports.some((r) => r.id === newlyAddedReport.id)) {
-        monthReports.push(newlyAddedReport);
-      }
-    }
-
-    if (monthReports.length === 0) {
-      console.warn("No reports found for month:", month);
-      return;
-    }
-
-    const totals = monthReports.reduce(
-      (acc, curr) => {
-        const mergedStudyCounts = { ...acc.studentStudyCounts };
-        if (curr.studentStudyCounts) {
-          Object.entries(curr.studentStudyCounts).forEach(
-            ([studentId, count]) => {
-              mergedStudyCounts[studentId] =
-                (mergedStudyCounts[studentId] || 0) + count;
-            },
-          );
-        }
-
-        return {
-          hours: acc.hours + curr.hours,
-          returnVisits: acc.returnVisits + curr.returnVisits,
-          bibleStudies: Math.max(acc.bibleStudies, curr.bibleStudies),
-          publications: acc.publications + curr.publications,
-          attendance: acc.attendance || curr.attendance,
-          attendanceCount:
-            acc.attendanceCount +
-            (curr.attendanceCount || (curr.attendance ? 1 : 0)),
-          studentStudyCounts: mergedStudyCounts,
-        };
-      },
-      {
-        hours: 0,
-        returnVisits: 0,
-        bibleStudies: 0,
-        publications: 0,
-        attendance: false,
-        attendanceCount: 0,
-        studentStudyCounts: {} as Record<string, number>,
-      },
-    );
-
-    // Mark as sent in Firestore
-    await setDoc(doc(db, "sent_reports", month), {
-      userId: fbUser.uid,
-      month,
-      totals,
-      sentAt: serverTimestamp(),
-      overseerEmail: user?.overseerEmail || "",
-    });
-
-    // In a real app, you would trigger a Cloud Function or an API call here to actually send the email.
-    console.log(`Report for ${month} sent to ${user?.overseerEmail}`);
-  };
-
-  const finalizeMonthWithTotals = async (month: string, totals: any) => {
-    if (!fbUser) throw new Error("You must be signed in to finalize reports.");
-
-    // Re-fetch the latest user profile to get overseerEmail (in case it was just saved)
-    let overseerEmail = user?.overseerEmail || "";
-    let userFirestoreEmail = "";
-    try {
-      const freshUserSnap = await getDoc(doc(db, "users", fbUser.uid));
-      if (freshUserSnap.exists()) {
-        const freshData = freshUserSnap.data();
-        overseerEmail = freshData.overseerEmail || overseerEmail;
-        userFirestoreEmail = freshData.email || "";
-      }
-    } catch (fetchErr) {
-      console.warn("Could not re-fetch user profile:", fetchErr);
-    }
-
-    // Use Firebase Auth email as the most reliable source for the user's address
-    const userEmail = fbUser.email || userFirestoreEmail;
-
-    console.log(
-      `Finalizing ${month} — overseer: ${overseerEmail}, user: ${userEmail}`,
-    );
-
-    try {
-      // Document ID: userId_month (e.g. "abc123_2026-03") — unique per user+month
-      const docId = `${fbUser.uid}_${month}`;
-      await setDoc(doc(db, "sent_reports", docId), {
-        userId: fbUser.uid,
-        month,
-        totals,
-        overseerEmail,
-        userEmail, // stored so Cloud Function can send confirmation without extra lookup
-        status: "sent",
-        sentAt: serverTimestamp(),
-      });
-
-      console.log(`sent_reports/${docId} written successfully.`);
-      setSentMonths((prev) => (prev.includes(month) ? prev : [...prev, month]));
-    } catch (err: any) {
-      console.error(
-        "Firestore write to sent_reports failed:",
-        err.code,
-        err.message,
-      );
-      throw new Error(`Failed to save report: ${err.message}`);
-    }
+  const requireUser = () => {
+    if (!fbUser) throw new Error("You must be signed in.");
+    return fbUser;
   };
 
   const updateUser = async (profile: Partial<UserProfile>) => {
-    if (!fbUser) return;
-    const userRef = doc(db, "users", fbUser.uid);
-    await updateDoc(userRef, profile);
-    setUser((prev) => (prev ? { ...prev, ...profile } : null));
+    const u = requireUser();
+    const clean = Object.fromEntries(Object.entries(profile).filter(([, v]) => v !== undefined));
+    await setDoc(doc(db, "users", u.uid), clean, { merge: true });
+    setUser((prev) => (prev ? { ...prev, ...clean } : prev));
   };
 
-  const addReport = async (
-    report: Omit<ReportEntry, "id" | "userId" | "createdAt">,
-  ) => {
-    if (!fbUser) {
-      console.error("addReport failed: No authenticated user.");
-      throw new Error("You must be signed in to save reports.");
+  // ── Daily logs ────────────────────────────────────────────────────────────
+
+  const addReport = async (report: Omit<ReportEntry, "id" | "userId" | "createdAt">) => {
+    const u = requireUser();
+    if (reportsRef.current.some((r) => r.date === report.date)) {
+      throw new Error("A report already exists for this date. Please edit the existing one.");
     }
-
-    console.log("Attempting to save report for date:", report.date);
-
-    // Check for existing entry for this day
-    const existing = reports.find((r) => r.date === report.date);
-    if (existing) {
-      throw new Error(
-        "A report already exists for this date. Please edit the existing one.",
-      );
-    }
-
     if (isMonthLocked(report.date)) {
-      throw new Error(
-        "This month has already been finalized and sent to your overseer. It cannot be modified.",
-      );
+      throw new Error("This month's report has already been sent, so it can't be changed.");
     }
-
     try {
-      const docRef = await addDoc(collection(db, "reports"), {
-        ...report,
-        userId: fbUser.uid,
-        createdAt: serverTimestamp(),
-      });
-
-      console.log("Report saved successfully with ID:", docRef.id);
-
-      return {
-        id: docRef.id,
-        userId: fbUser.uid,
-        ...report,
-      } as ReportEntry;
-    } catch (err: any) {
-      console.error("Firestore addDoc error:", err);
-      throw new Error(`Failed to save report to database: ${err.message}`);
+      const ref = await addDoc(collection(db, "reports"), { ...report, userId: u.uid, createdAt: serverTimestamp() });
+      return { id: ref.id, userId: u.uid, createdAt: null, ...report } as ReportEntry;
+    } catch (err) {
+      throw new Error(`Failed to save report: ${(err as Error).message}`);
     }
   };
 
   const updateReport = async (id: string, report: Partial<ReportEntry>) => {
-    if (!fbUser) return;
-    const reportRef = doc(db, "reports", id);
-    const snap = await getDoc(reportRef);
-    if (snap.exists() && isMonthLocked(snap.data().date)) {
-      throw new Error(
-        "Reports for past months cannot be modified once they are sent.",
-      );
+    requireUser();
+    const existing = reportsRef.current.find((r) => r.id === id);
+    if (existing && isMonthLocked(existing.date)) {
+      throw new Error("This month's report has already been sent, so it can't be changed.");
     }
-    await updateDoc(reportRef, report);
+    await updateDoc(doc(db, "reports", id), report);
   };
 
   const deleteReport = async (id: string) => {
-    if (!fbUser) return;
-    const reportRef = doc(db, "reports", id);
-    const snap = await getDoc(reportRef);
-    if (snap.exists() && isMonthLocked(snap.data().date)) {
-      throw new Error(
-        "Reports for past months cannot be deleted once they are sent.",
-      );
+    requireUser();
+    const existing = reportsRef.current.find((r) => r.id === id);
+    if (existing && isMonthLocked(existing.date)) {
+      throw new Error("This month's report has already been sent, so it can't be deleted.");
     }
-    await deleteDoc(reportRef);
+    await deleteDoc(doc(db, "reports", id));
+    // Studies recorded with this log stay in the students' history, just no longer linked to it.
+    await Promise.all(
+      studentsRef.current
+        .filter((s) => s.sessions?.some((x) => x.reportId === id))
+        .map((s) =>
+          writeSessions(
+            s.id,
+            (s.sessions || []).map((x) => (x.reportId === id ? { ...x, reportId: undefined } : x)),
+          ),
+        ),
+    );
   };
 
-  const isMonthLocked = (dateStr: string) => {
-    const month = dateStr.slice(0, 7);
-    return sentMonths.includes(month);
+  // ── Bible students ────────────────────────────────────────────────────────
+
+  const addBibleStudent = async (student: Omit<BibleStudent, "id" | "userId" | "createdAt">) => {
+    const u = requireUser();
+    const ref = await addDoc(collection(db, "bible_students"), {
+      sessions: [],
+      ...student,
+      userId: u.uid,
+      createdAt: serverTimestamp(),
+    });
+    return ref.id;
+  };
+
+  const updateBibleStudent = async (id: string, changes: Partial<Omit<BibleStudent, "id" | "userId">>) => {
+    requireUser();
+    await updateDoc(doc(db, "bible_students", id), changes);
+  };
+
+  const deleteBibleStudent = async (id: string) => {
+    requireUser();
+    await deleteDoc(doc(db, "bible_students", id));
+  };
+
+  const writeSessions = (studentId: string, sessions: StudySession[]) =>
+    updateDoc(doc(db, "bible_students", studentId), {
+      // Firestore rejects undefined values, so drop empty optional fields.
+      sessions: sessions.map((s) => Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined))),
+    });
+
+  const sessionsOf = (studentId: string) => studentsRef.current.find((s) => s.id === studentId)?.sessions || [];
+
+  const toSession = (draft: StudyDraft, reportId?: string): StudySession => ({
+    id: draft.id || newSessionId(),
+    date: draft.date,
+    materialType: draft.materialType,
+    materialTitle: draft.materialTitle.trim(),
+    unit: draft.unit,
+    start: draft.start.trim(),
+    stop: draft.stop.trim(),
+    notes: draft.notes?.trim() || undefined,
+    reportId,
+    createdAt: Date.now(),
+  });
+
+  /** Adds a student to the daily log for `date`, creating the log if there isn't one. */
+  const addStudentToLog = async (studentId: string, date: string): Promise<{ result: LogResult; reportId?: string }> => {
+    if (isMonthLocked(date)) return { result: "locked" };
+    const log = reportsRef.current.find((r) => r.date === date);
+    if (log) {
+      const counts = { ...(log.studentStudyCounts || {}), [studentId]: Math.max(1, log.studentStudyCounts?.[studentId] || 0) };
+      await updateDoc(doc(db, "reports", log.id), {
+        studentStudyCounts: counts,
+        bibleStudies: Object.keys(counts).length,
+        attendance: true,
+        attendanceCount: 1,
+      });
+      return { result: "updated", reportId: log.id };
+    }
+    const created = await addReport({
+      date,
+      attendance: true,
+      attendanceCount: 1,
+      hours: 0,
+      returnVisits: 0,
+      bibleStudies: 1,
+      publications: 0,
+      studentStudyCounts: { [studentId]: 1 },
+    });
+    return { result: "created", reportId: created.id };
+  };
+
+  const recordStudy = async (studentId: string, draft: StudyDraft) => {
+    requireUser();
+    const { result, reportId } = await addStudentToLog(studentId, draft.date);
+    await writeSessions(studentId, [...sessionsOf(studentId), toSession(draft, reportId)]);
+    return result;
+  };
+
+  const updateStudySession = async (studentId: string, session: StudySession) => {
+    requireUser();
+    await writeSessions(
+      studentId,
+      sessionsOf(studentId).map((s) => (s.id === session.id ? { ...s, ...session, createdAt: s.createdAt } : s)),
+    );
+  };
+
+  const deleteStudySession = async (studentId: string, sessionId: string) => {
+    requireUser();
+    const all = sessionsOf(studentId);
+    const target = all.find((s) => s.id === sessionId);
+    const remaining = all.filter((s) => s.id !== sessionId);
+    await writeSessions(studentId, remaining);
+
+    // Take the student off the linked log, unless another study still ties them to it.
+    const log = target?.reportId ? reportsRef.current.find((r) => r.id === target.reportId) : undefined;
+    if (log && !isMonthLocked(log.date) && !remaining.some((s) => s.reportId === log.id) && log.studentStudyCounts?.[studentId]) {
+      const counts = { ...log.studentStudyCounts };
+      delete counts[studentId];
+      await updateDoc(doc(db, "reports", log.id), { studentStudyCounts: counts, bibleStudies: Object.keys(counts).length });
+    }
+  };
+
+  const syncLogSessions = async (reportId: string, date: string, drafts: Record<string, StudyDraft | null>) => {
+    requireUser();
+    const touched = new Set([
+      ...Object.keys(drafts),
+      ...studentsRef.current.filter((s) => s.sessions?.some((x) => x.reportId === reportId)).map((s) => s.id),
+    ]);
+    await Promise.all(
+      Array.from(touched).map(async (studentId) => {
+        const all = sessionsOf(studentId);
+        const linked = all.filter((s) => s.reportId === reportId);
+        const others = all.filter((s) => s.reportId !== reportId);
+        if (!(studentId in drafts)) {
+          // Deselected: drop the study that was recorded with this log.
+          if (linked.length) await writeSessions(studentId, others);
+          return;
+        }
+        const draft = drafts[studentId];
+        if (!draft) return; // Selected before study details were tracked; leave as is.
+        const existing = linked.find((s) => s.id === draft.id) || linked[0];
+        const session = { ...toSession({ ...draft, date }, reportId), id: existing?.id || newSessionId(), createdAt: existing?.createdAt || Date.now() };
+        await writeSessions(studentId, [...others, session]);
+      }),
+    );
+  };
+
+  // ── Monthly reports ───────────────────────────────────────────────────────
+
+  const markMonthSent = async (month: string, totals: MonthTotals, via: SentVia) => {
+    const u = requireUser();
+    try {
+      await setDoc(doc(db, "sent_reports", `${u.uid}_${month}`), {
+        userId: u.uid,
+        month,
+        totals,
+        overseerEmail: user?.overseerEmail || "",
+        sentVia: via,
+        status: "sent",
+        sentAt: serverTimestamp(),
+      });
+    } catch (err) {
+      throw new Error(`Failed to save report: ${(err as Error).message}`);
+    }
+  };
+
+  const reopenMonth = async (month: string) => {
+    requireUser();
+    const docs = sentReports.filter((r) => r.month === month);
+    await Promise.all(docs.map((r) => deleteDoc(doc(db, "sent_reports", r.id))));
   };
 
   return (
@@ -435,17 +438,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         fbUser,
         reports,
         bibleStudents,
+        sentReports,
+        sentMonths,
+        isInitialized,
+        reportsLoaded,
+        studentsLoaded,
         updateUser,
         addReport,
         updateReport,
         deleteReport,
         addBibleStudent,
+        updateBibleStudent,
         deleteBibleStudent,
-        isInitialized,
+        recordStudy,
+        updateStudySession,
+        deleteStudySession,
+        syncLogSessions,
         isMonthLocked,
-        finalizeMonth,
-        finalizeMonthWithTotals,
-        sentMonths,
+        markMonthSent,
+        reopenMonth,
       }}
     >
       {children}

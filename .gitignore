@@ -45,3 +45,7 @@ next-env.d.ts
 firebase-debug.log
 firebase-debug.*.log
 functions/lib/
+
+# Firebase emulator logs
+*-debug.log
+.firebase/

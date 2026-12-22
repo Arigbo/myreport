@@ -1,262 +1,342 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { AlertCircle, ArrowLeft, Check, CheckCircle2, Copy, FileDown, Lock, Mail, MessageSquare, Pencil, Send } from 'lucide-react';
 import LayoutWrapper from '@/components/LayoutWrapper';
 import { useApp } from '@/context/AppContext';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { AlertCircle, CheckCircle2, Send, Mail, X, ArrowLeft, Lock } from 'lucide-react';
-import Link from 'next/link';
-import { Suspense } from 'react';
+import type { MonthTotals, SentVia } from '@/lib/types';
+import { emptyTotals, isPioneerRole, logsForMonth, summarizeMonth } from '@/lib/reportTotals';
+import { buildReportText, copyText, downloadReportPdf, mailtoLink, reportRows, reportSubject, whatsappLink } from '@/lib/reportShare';
+import { currentMonthStr, monthLabel } from '@/lib/dates';
+
+const VIA_LABEL: Record<SentVia, string> = {
+  email: 'by email',
+  whatsapp: 'on WhatsApp',
+  copy: 'by message',
+  pdf: 'as a PDF',
+  manual: '',
+  auto: '',
+};
 
 function PreviewContent() {
-  const { user, updateUser, finalizeMonthWithTotals } = useApp();
+  const { user, reports, sentReports, reportsLoaded, updateUser, markMonthSent } = useApp();
   const router = useRouter();
-  const searchParams = useSearchParams();
+  const params = useSearchParams();
+  const month = params.get('month') || '';
+  /** Totals typed in for a past month that has no daily logs. */
+  const typedTotals = params.has('attendanceCount');
 
-  const month = searchParams.get('month') || '';
-  const attendanceCount = Number(searchParams.get('attendanceCount')) || 0;
-  const hours = Number(searchParams.get('hours')) || 0;
-  const returnVisits = Number(searchParams.get('rvs')) || 0;
-  const bibleStudies = Number(searchParams.get('studies')) || 0;
-  const publications = Number(searchParams.get('pubs')) || 0;
+  const summary = useMemo(() => summarizeMonth(month, reports, sentReports), [month, reports, sentReports]);
+  const totals: MonthTotals = useMemo(() => {
+    if (!typedTotals || summary.source === 'sent') return summary.totals;
+    const attendanceCount = Number(params.get('attendanceCount')) || 0;
+    return {
+      ...emptyTotals(),
+      attendanceCount,
+      attendance: attendanceCount > 0,
+      hours: Number(params.get('hours')) || 0,
+      returnVisits: Number(params.get('rvs')) || 0,
+      bibleStudies: Number(params.get('studies')) || 0,
+      publications: Number(params.get('pubs')) || 0,
+    };
+  }, [typedTotals, summary, params]);
 
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [comments, setComments] = useState('');
+  const [usedVia, setUsedVia] = useState<SentVia | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
+  const [done, setDone] = useState(false);
+  const [editingOverseer, setEditingOverseer] = useState(false);
 
-  // Overseer modal
-  const [showOverseerModal, setShowOverseerModal] = useState(false);
-  const [overseerEmailInput, setOverseerEmailInput] = useState('');
-  const [savingEmail, setSavingEmail] = useState(false);
-  const [emailError, setEmailError] = useState('');
-
-  useEffect(() => {
-    // Auto-prompt if no overseer email set
-    if (user && !user.overseerEmail) {
-      setShowOverseerModal(true);
-    }
-  }, [user]);
-
-  if (!month) {
+  if (!/^\d{4}-\d{2}$/.test(month)) {
     return (
-      <LayoutWrapper>
-        <div style={{ maxWidth: '600px', margin: '80px auto', textAlign: 'center', padding: '40px' }}>
-          <AlertCircle size={48} color="#dc2626" style={{ marginBottom: '16px' }} />
-          <h2 style={{ marginBottom: '12px' }}>Invalid Preview</h2>
-          <p style={{ color: 'var(--text-muted)', marginBottom: '32px' }}>No report data found. Please go back and fill in your monthly totals.</p>
-          <Link href="/new-report" className="btn btn-primary">← Go Back</Link>
-        </div>
-      </LayoutWrapper>
+      <div className="glass card empty-state" style={{ maxWidth: 560, margin: '40px auto' }}>
+        <AlertCircle size={40} color="#dc2626" style={{ marginBottom: 12 }} />
+        <p style={{ marginBottom: 20 }}>Choose a month to send from the Field Service Report page.</p>
+        <Link href="/field-service-report" className="btn btn-primary">Go to reports</Link>
+      </div>
     );
   }
 
-  const monthLabel = new Date(month + '-02').toLocaleString('default', { month: 'long', year: 'numeric' });
+  if (!reportsLoaded) return <div className="empty-state">Loading your report…</div>;
 
-  const handleSaveOverseerEmail = async () => {
-    if (!overseerEmailInput.includes('@')) {
-      setEmailError('Please enter a valid email address.');
-      return;
-    }
-    setEmailError('');
-    setSavingEmail(true);
-    try {
-      await updateUser({ overseerEmail: overseerEmailInput });
-      setShowOverseerModal(false);
-    } catch (err: any) {
-      setEmailError(err.message);
-    } finally {
-      setSavingEmail(false);
+  const isSent = !!summary.sent;
+  const isCurrent = month === currentMonthStr();
+  const hasData = typedTotals || summary.source !== 'none';
+  const info = { name: user?.name || '', role: user?.role, month, totals, comments };
+  const text = buildReportText(info);
+  const subject = reportSubject(info);
+  const overseerName = user?.overseerName?.trim();
+
+  const handleCopy = async () => {
+    if (await copyText(text)) {
+      setCopied(true);
+      setUsedVia('copy');
+      window.setTimeout(() => setCopied(false), 2500);
+    } else {
+      setError("Couldn't copy. Select the text in the preview and copy it yourself.");
     }
   };
 
-  const handleConfirmAndSend = async () => {
-    if (!user?.overseerEmail) {
-      setShowOverseerModal(true);
-      return;
+  const handlePdf = async () => {
+    try {
+      await downloadReportPdf({ ...info, logs: logsForMonth(reports, month), status: isSent ? 'Sent' : undefined });
+      setUsedVia('pdf');
+    } catch (err) {
+      setError(`Couldn't create the PDF: ${(err as Error).message}`);
     }
-    setIsSubmitting(true);
+  };
+
+  const handleMarkSent = async () => {
+    setSaving(true);
     setError('');
     try {
-      await finalizeMonthWithTotals(month, {
-        hours,
-        returnVisits,
-        bibleStudies,
-        publications,
-        attendance: attendanceCount > 0,
-        attendanceCount,
-        studentStudyCounts: {}
-      });
-      setSuccess(true);
-    } catch (err: any) {
-      setError(err.message);
-      setIsSubmitting(false);
+      await markMonthSent(month, totals, usedVia || 'manual');
+      setDone(true);
+    } catch (err) {
+      setError((err as Error).message);
+      setSaving(false);
     }
   };
 
-  // ── Success ────────────────────────────────────────────────────────────────
-  if (success) {
+  if (done) {
     return (
-      <LayoutWrapper>
-        <div style={{ maxWidth: '580px', margin: '0 auto' }}>
-          <div className="glass card animate-fade" style={{ padding: '60px', textAlign: 'center' }}>
-            <div style={{ width: '80px', height: '80px', borderRadius: '50%', backgroundColor: '#ecfdf5', color: '#059669', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 24px' }}>
-              <CheckCircle2 size={40} />
-            </div>
-            <h3 style={{ marginBottom: '12px', fontSize: '1.5rem', color: '#065f46' }}>Report Sent!</h3>
-            <p style={{ color: 'var(--text-muted)', marginBottom: '8px', lineHeight: '1.6' }}>
-              Your report for <strong>{monthLabel}</strong> has been sent to:
-            </p>
-            <p style={{ fontWeight: 700, color: '#059669', fontSize: '1rem', marginBottom: '32px' }}>{user?.overseerEmail}</p>
-            <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginBottom: '32px', lineHeight: '1.5' }}>
-              A confirmation email has also been sent to your address. This report is now <strong>locked</strong> — to make any corrections, please speak with your overseer personally.
-            </p>
-            <Link href="/field-service-report" className="btn btn-primary">View All Reports</Link>
+      <div style={{ maxWidth: 580, margin: '0 auto' }}>
+        <div className="glass card animate-fade" style={{ padding: '48px 32px', textAlign: 'center' }}>
+          <div style={{ width: 76, height: 76, borderRadius: '50%', backgroundColor: '#ecfdf5', color: '#059669', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 22px' }}>
+            <CheckCircle2 size={38} />
           </div>
+          <h3 style={{ marginBottom: 12, fontSize: '1.5rem', color: '#065f46' }}>{monthLabel(month)} marked as sent</h3>
+          <p style={{ color: 'var(--text-muted)', marginBottom: 28, lineHeight: 1.6 }}>
+            The month is now locked so its numbers stay as you sent them. If you need to fix something, you can reopen it from the Field Service Report page.
+          </p>
+          <Link href={`/field-service-report?month=${month}`} className="btn btn-primary">View report</Link>
         </div>
-      </LayoutWrapper>
+      </div>
     );
   }
 
-  // ── Preview ────────────────────────────────────────────────────────────────
   return (
-    <LayoutWrapper>
-      <div style={{ maxWidth: '580px', margin: '0 auto' }}>
-        <header style={{ marginBottom: '32px' }}>
-          <button onClick={() => router.back()} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.875rem', cursor: 'pointer', marginBottom: '16px' }}>
-            <ArrowLeft size={16} /> Back
-          </button>
-          <h2 style={{ fontSize: '2rem' }}>Review Report</h2>
-          <p style={{ color: 'var(--text-muted)' }}>
-            Monthly summary for <strong>{monthLabel}</strong>
-          </p>
-        </header>
+    <div style={{ maxWidth: 640, margin: '0 auto' }}>
+      <header style={{ marginBottom: 24 }}>
+        <button onClick={() => router.back()} style={{ background: 'none', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.875rem', marginBottom: 14 }}>
+          <ArrowLeft size={16} /> Back
+        </button>
+        <h2 style={{ fontSize: '2rem' }}>{isSent ? 'Sent report' : 'Send your report'}</h2>
+        <p style={{ color: 'var(--text-muted)' }}>
+          {monthLabel(month)}
+          {summary.source === 'logs' && !typedTotals && ` · from ${summary.logCount} daily log${summary.logCount === 1 ? '' : 's'}`}
+        </p>
+      </header>
 
-        {error && (
-          <div className="animate-fade" style={{ backgroundColor: '#fee2e2', color: '#991b1b', padding: '16px', borderRadius: '12px', marginBottom: '24px', display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <AlertCircle size={20} />
-            <p style={{ fontSize: '0.875rem', fontWeight: 600, margin: 0 }}>{error}</p>
-          </div>
-        )}
-
-        {/* Totals card */}
-        <div className="glass card" style={{ padding: '32px', marginBottom: '20px' }}>
-          <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '20px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Your Totals</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '16px' }}>
-            {[
-              { label: 'Days in Ministry', value: attendanceCount },
-              { label: 'Hours', value: hours },
-              { label: 'Return Visits', value: returnVisits },
-              { label: 'Bible Studies', value: bibleStudies },
-              { label: 'Publications', value: publications },
-            ].map(stat => (
-              <div key={stat.label} style={{ padding: '20px', backgroundColor: 'var(--secondary)', borderRadius: '12px', textAlign: 'center' }}>
-                <span style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>{stat.label}</span>
-                <span style={{ fontSize: '1.75rem', fontWeight: 700 }}>{stat.value}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Warning banner */}
-        <div style={{ backgroundColor: '#fff7ed', padding: '20px', borderRadius: '12px', border: '1px solid #ffedd5', marginBottom: '20px', display: 'flex', gap: '14px', alignItems: 'flex-start' }}>
-          <Lock size={20} color="#c2410c" style={{ flexShrink: 0, marginTop: '2px' }} />
-          <div>
-            <p style={{ fontWeight: 700, color: '#c2410c', margin: '0 0 4px' }}>This action is permanent</p>
-            <p style={{ fontSize: '0.875rem', color: '#9a3412', margin: 0, lineHeight: '1.5' }}>
-              Once sent, this report is <strong>locked</strong>. You cannot add, edit, or delete entries for this month. If you need to correct anything, you must meet your overseer personally.
-            </p>
-          </div>
-        </div>
-
-        {/* Overseer email */}
-        <div style={{ backgroundColor: '#f0fdf4', padding: '16px 20px', borderRadius: '12px', border: '1px solid #bbf7d0', marginBottom: '28px', display: 'flex', alignItems: 'center', gap: '14px' }}>
-          <Mail size={20} color="#15803d" style={{ flexShrink: 0 }} />
-          <div style={{ flex: 1 }}>
-            <span style={{ fontSize: '0.75rem', color: '#15803d', display: 'block', fontWeight: 600, marginBottom: '2px' }}>Will be sent to Overseer</span>
-            {user?.overseerEmail
-              ? <span style={{ fontSize: '0.9375rem', color: '#166534', fontWeight: 600 }}>{user.overseerEmail}</span>
-              : <span style={{ fontSize: '0.875rem', color: '#dc2626' }}>No overseer email set</span>
-            }
-          </div>
-          <button onClick={() => setShowOverseerModal(true)} className="btn btn-outline" style={{ padding: '6px 14px', fontSize: '0.8125rem', flexShrink: 0 }}>
-            {user?.overseerEmail ? 'Change' : 'Add'}
-          </button>
-        </div>
-
-        {/* Action buttons */}
-        <div style={{ display: 'flex', gap: '16px' }}>
-          <button onClick={() => router.back()} className="btn btn-outline" style={{ flex: 1 }}>
-            Go Back
-          </button>
-          <button
-            onClick={handleConfirmAndSend}
-            disabled={isSubmitting || !user?.overseerEmail}
-            className="btn btn-primary"
-            style={{ flex: 2, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
-          >
-            {isSubmitting ? 'Sending…' : <><Send size={18} /> Confirm & Send</>}
-          </button>
-        </div>
-
-        {!user?.overseerEmail && (
-          <p style={{ fontSize: '0.8125rem', color: '#dc2626', textAlign: 'center', marginTop: '12px' }}>
-            You must add your overseer's email before sending.
-          </p>
-        )}
-      </div>
-
-      {/* Overseer email modal */}
-      {showOverseerModal && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '20px' }}>
-          <div className="glass card animate-fade" style={{ width: '100%', maxWidth: '420px', padding: '36px', position: 'relative' }}>
-            {user?.overseerEmail && (
-              <button onClick={() => setShowOverseerModal(false)} style={{ position: 'absolute', top: '16px', right: '16px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}>
-                <X size={20} />
-              </button>
-            )}
-            <div style={{ width: '52px', height: '52px', borderRadius: '50%', backgroundColor: '#eff6ff', color: '#2563eb', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '20px' }}>
-              <Mail size={26} />
-            </div>
-            <h3 style={{ fontSize: '1.25rem', marginBottom: '8px' }}>
-              {user?.overseerEmail ? 'Update Overseer Email' : 'Add Overseer Email'}
-            </h3>
-            <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', marginBottom: '24px', lineHeight: '1.5' }}>
-              {user?.overseerEmail
-                ? `Currently set to: ${user.overseerEmail}`
-                : "Your overseer's email is required to send this report."}
-            </p>
-
-            <div className="form-group" style={{ marginBottom: '24px' }}>
-              <label>Overseer Email Address</label>
-              <input
-                type="email"
-                value={overseerEmailInput}
-                onChange={(e) => setOverseerEmailInput(e.target.value)}
-                placeholder="overseer@example.com"
-                autoFocus
-              />
-              {emailError && <p style={{ color: '#dc2626', fontSize: '0.8125rem', marginTop: '6px' }}>{emailError}</p>}
-            </div>
-
-            <button
-              onClick={handleSaveOverseerEmail}
-              disabled={!overseerEmailInput || savingEmail}
-              className="btn btn-primary"
-              style={{ width: '100%' }}
-            >
-              {savingEmail ? 'Saving…' : 'Save & Continue'}
-            </button>
-          </div>
+      {error && (
+        <div className="notice error animate-fade" style={{ marginBottom: 20 }}>
+          <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} /> <span>{error}</span>
         </div>
       )}
-    </LayoutWrapper>
+
+      {isSent && (
+        <div className="notice success" style={{ marginBottom: 20 }}>
+          <Lock size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+          <span>
+            You marked this report as sent{summary.sent?.sentVia && VIA_LABEL[summary.sent.sentVia] ? ` ${VIA_LABEL[summary.sent.sentVia]}` : ''}. You can still share it again below.
+          </span>
+        </div>
+      )}
+
+      {isCurrent && !isSent && (
+        <div className="notice warn" style={{ marginBottom: 20 }}>
+          <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+          <span>{monthLabel(month)} isn&apos;t over yet. Usually you send a report once the month has ended.</span>
+        </div>
+      )}
+
+      {!hasData ? (
+        <div className="glass card empty-state">
+          <p style={{ marginBottom: 20 }}>Nothing is logged for {monthLabel(month)} yet.</p>
+          <Link href="/new-report" className="btn btn-primary">Log activity</Link>
+        </div>
+      ) : (
+        <>
+          {/* Report card */}
+          <section className="glass card" style={{ padding: 28, marginBottom: 20 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, marginBottom: 16 }}>
+              <h3 style={{ fontSize: '1.0625rem' }}>{user?.name || 'Your report'}</h3>
+              <span style={{ fontSize: '0.8125rem', color: 'var(--text-muted)' }}>{isPioneerRole(user?.role) ? 'Pioneer' : 'Publisher'}</span>
+            </div>
+            <dl style={{ display: 'grid', gridTemplateColumns: '1fr auto', rowGap: 10, columnGap: 16 }}>
+              {reportRows({ role: user?.role, totals }).map(([label, value]) => (
+                <React.Fragment key={label}>
+                  <dt style={{ color: 'var(--text-muted)' }}>{label}</dt>
+                  <dd style={{ fontWeight: 700, textAlign: 'right' }}>{value}</dd>
+                </React.Fragment>
+              ))}
+            </dl>
+            {!isSent && (
+              <div className="form-group" style={{ marginTop: 20, marginBottom: 0 }}>
+                <label htmlFor="report-comments">Comments (optional)</label>
+                <textarea id="report-comments" rows={2} value={comments} onChange={e => setComments(e.target.value)} placeholder="Anything your overseer should know" />
+              </div>
+            )}
+          </section>
+
+          {/* Overseer */}
+          <OverseerCard
+            editing={editingOverseer}
+            setEditing={setEditingOverseer}
+            name={user?.overseerName || ''}
+            email={user?.overseerEmail || ''}
+            phone={user?.overseerPhone || ''}
+            onSave={changes => updateUser(changes)}
+          />
+
+          {/* Send options */}
+          <section className="glass card" style={{ padding: 24, marginBottom: 20 }}>
+            <h4 style={{ marginBottom: 4 }}>Send it{overseerName ? ` to ${overseerName}` : ''}</h4>
+            <p className="field-hint" style={{ marginTop: 0, marginBottom: 16 }}>Opens your own email or WhatsApp with the report filled in, so there&apos;s nothing to pay for.</p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
+              <a
+                href={mailtoLink(user?.overseerEmail || '', subject, text)}
+                onClick={() => setUsedVia('email')}
+                className="btn btn-primary"
+              >
+                <Mail size={18} /> Email
+              </a>
+              <a
+                href={whatsappLink(text, user?.overseerPhone)}
+                target="_blank"
+                rel="noreferrer"
+                onClick={() => setUsedVia('whatsapp')}
+                className="btn"
+                style={{ background: '#25D366', color: 'white' }}
+              >
+                <MessageSquare size={18} /> WhatsApp
+              </a>
+              <button type="button" onClick={handleCopy} className="btn btn-ghost">
+                {copied ? <Check size={18} /> : <Copy size={18} />} {copied ? 'Copied' : 'Copy text'}
+              </button>
+              <button type="button" onClick={handlePdf} className="btn btn-ghost">
+                <FileDown size={18} /> PDF
+              </button>
+            </div>
+            <details style={{ marginTop: 16 }}>
+              <summary style={{ cursor: 'pointer', fontSize: '0.875rem', color: 'var(--text-muted)' }}>Preview the message</summary>
+              <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '0.875rem', background: 'var(--secondary)', padding: 16, borderRadius: 12, marginTop: 10 }}>{text}</pre>
+            </details>
+          </section>
+
+          {!isSent && (
+            <section className="glass card" style={{ padding: 24, borderColor: usedVia ? 'var(--primary)' : undefined }}>
+              <h4 style={{ marginBottom: 4 }}>{usedVia ? 'Did it go through?' : 'Already sent it?'}</h4>
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem', marginBottom: 16, lineHeight: 1.5 }}>
+                Mark the report as sent once your overseer has it. The month will be locked so its numbers stay as you sent them (you can reopen it later if needed).
+              </p>
+              <button type="button" onClick={handleMarkSent} disabled={saving} className="btn btn-primary" style={{ width: '100%' }}>
+                <Send size={18} /> {saving ? 'Saving…' : 'Mark as sent'}
+              </button>
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function OverseerCard({ editing, setEditing, name, email, phone, onSave }: {
+  editing: boolean;
+  setEditing: (v: boolean) => void;
+  name: string;
+  email: string;
+  phone: string;
+  onSave: (changes: { overseerName: string; overseerEmail: string; overseerPhone: string }) => Promise<void>;
+}) {
+  const [form, setForm] = useState({ overseerName: name, overseerEmail: email, overseerPhone: phone });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  if (!editing) {
+    return (
+      <section className="glass card" style={{ padding: '18px 24px', marginBottom: 20, display: 'flex', alignItems: 'center', gap: 14 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Group overseer</p>
+          {name || email || phone ? (
+            <p style={{ overflowWrap: 'anywhere' }}>
+              <strong>{name || 'Overseer'}</strong>
+              <span style={{ color: 'var(--text-muted)' }}>{[email, phone].filter(Boolean).map(v => ` · ${v}`).join('')}</span>
+            </p>
+          ) : (
+            <p style={{ color: 'var(--text-muted)' }}>Add their email or WhatsApp number to send in one tap.</p>
+          )}
+        </div>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={() => {
+            setForm({ overseerName: name, overseerEmail: email, overseerPhone: phone });
+            setEditing(true);
+          }}
+        >
+          <Pencil size={15} /> {name || email || phone ? 'Edit' : 'Add'}
+        </button>
+      </section>
+    );
+  }
+
+  return (
+    <form
+      className="glass card"
+      style={{ padding: 24, marginBottom: 20 }}
+      onSubmit={async e => {
+        e.preventDefault();
+        if (form.overseerEmail && !/^\S+@\S+\.\S+$/.test(form.overseerEmail.trim())) return setError('That email address doesn’t look right.');
+        setBusy(true);
+        setError('');
+        try {
+          await onSave({
+            overseerName: form.overseerName.trim(),
+            overseerEmail: form.overseerEmail.trim(),
+            overseerPhone: form.overseerPhone.trim(),
+          });
+          setEditing(false);
+        } catch (err) {
+          setError((err as Error).message);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <h4 style={{ marginBottom: 14 }}>Group overseer</h4>
+      <div className="form-group">
+        <label htmlFor="ov-name">Name</label>
+        <input id="ov-name" value={form.overseerName} onChange={e => setForm({ ...form, overseerName: e.target.value })} placeholder="Brother…" />
+      </div>
+      <div className="form-group">
+        <label htmlFor="ov-email">Email</label>
+        <input id="ov-email" type="email" value={form.overseerEmail} onChange={e => setForm({ ...form, overseerEmail: e.target.value })} placeholder="overseer@example.com" />
+      </div>
+      <div className="form-group">
+        <label htmlFor="ov-phone">WhatsApp number</label>
+        <input id="ov-phone" type="tel" value={form.overseerPhone} onChange={e => setForm({ ...form, overseerPhone: e.target.value })} placeholder="+234 801 234 5678" />
+        <p className="field-hint">Include the country code so WhatsApp opens the right chat.</p>
+      </div>
+      {error && <p className="field-error">{error}</p>}
+      <div style={{ display: 'flex', gap: 10, marginTop: 18 }}>
+        <button type="button" className="btn btn-outline" style={{ flex: 1 }} onClick={() => setEditing(false)}>Cancel</button>
+        <button type="submit" className="btn btn-primary" style={{ flex: 1 }} disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+      </div>
+    </form>
   );
 }
 
 export default function PreviewPage() {
   return (
-    <Suspense fallback={<LayoutWrapper><div style={{ padding: '60px', textAlign: 'center' }}>Loading preview…</div></LayoutWrapper>}>
-      <PreviewContent />
-    </Suspense>
+    <LayoutWrapper>
+      <Suspense fallback={<div className="empty-state">Loading…</div>}>
+        <PreviewContent />
+      </Suspense>
+    </LayoutWrapper>
   );
 }

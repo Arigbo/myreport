@@ -32,7 +32,9 @@ function WrapRoute() {
   const { user, fbUser, isInitialized } = useApp();
   const [data, setData] = useState<WrapData | null>(null);
   const [error, setError] = useState('');
-  const thisYear = new Date().getFullYear();
+  // The wrap looks back on the year that is ending: in January it still shows last year.
+  const now = new Date();
+  const thisYear = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
   const [year, setYear] = useState<number | null>(() => Number(params.get('year')) || null);
 
   useEffect(() => {
