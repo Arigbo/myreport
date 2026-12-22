@@ -61,6 +61,40 @@ export interface BibleStudent {
   createdAt: any;
 }
 
+/** One visit to a return visit: when, and what you talked about. */
+export interface Visit {
+  id: string;
+  /** "YYYY-MM-DD" */
+  date: string;
+  notes?: string;
+  /** The daily log this visit was counted on, if any. */
+  reportId?: string;
+  /** ms since epoch (serverTimestamp isn't allowed inside arrays). */
+  createdAt: number;
+}
+
+/**
+ * Someone you're calling back on. Each has a period: the next visit is due that many days after the last
+ * one (or after you first met). When they start studying, `studentId` points at their Bible student and
+ * they leave the return visit list.
+ */
+export interface ReturnVisit {
+  id: string;
+  userId: string;
+  name: string;
+  /** "YYYY-MM-DD": the day you first met them. */
+  metOn: string;
+  /** Days between visits. */
+  intervalDays: number;
+  address?: string;
+  phoneNumber?: string;
+  isWhatsApp?: boolean;
+  notes?: string;
+  visits?: Visit[];
+  studentId?: string;
+  createdAt: any;
+}
+
 export type SentVia = 'email' | 'whatsapp' | 'copy' | 'pdf' | 'manual' | 'auto';
 
 export interface MonthTotals {

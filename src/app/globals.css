@@ -913,6 +913,40 @@ button.nav-link {
   }
 }
 
+/* Progress toward a pioneer's monthly hour target. */
+.hour-target-bar {
+  height: 4px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.hour-target-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--text);
+  transition: width 0.6s var(--ease);
+}
+
+.hour-target[data-met='true'] .hour-target-bar span {
+  background: var(--success);
+}
+
+.hour-target-text {
+  font-size: 0.8125rem;
+  color: var(--text-3);
+  margin-top: 8px;
+}
+
+.hour-target[data-met='true'] .hour-target-text {
+  color: var(--success-text);
+}
+
+.big-figure + .hour-target {
+  margin: -4px 0 22px;
+}
+
 /* Status shown as a dot and a word. */
 .status {
   display: inline-flex;
@@ -937,6 +971,7 @@ button.nav-link {
 .status-live { color: var(--accent-text); }
 .status-done { color: var(--success-text); }
 .status-warn { color: var(--warning-text); }
+.status-danger { color: var(--danger-text); }
 
 /* Wrapped teaser: a small piece of the Wrapped screen itself. */
 .wrap-teaser {
@@ -1501,10 +1536,74 @@ button.nav-link {
 }
 
 .segmented button[aria-pressed='true'],
-.segmented button[aria-checked='true'] {
+.segmented button[aria-checked='true'],
+.segmented a[aria-current='page'] {
   background: var(--surface);
   color: var(--text);
   box-shadow: 0 0 0 1px var(--border);
+}
+
+.segmented a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: var(--radius-full);
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-3);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+/* Return visits / Bible students, for the "People" tab on phones and tablets. */
+.people-switch {
+  display: none;
+}
+
+@media (max-width: 1023px) {
+  .people-switch {
+    display: flex;
+    margin-bottom: 18px;
+  }
+
+  .people-switch a {
+    flex: 1;
+  }
+}
+
+/* A small red count: overdue return visits. */
+.count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: var(--danger);
+  color: #fff;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.nav-link .count-badge {
+  margin-left: auto;
+}
+
+/* On a tab icon: a dot in the top corner. */
+.tab-dot {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 2px var(--bg);
 }
 
 /* ── Chips and badges ─────────────────────────────────────────────────────── */
@@ -1912,6 +2011,48 @@ button.list-item:hover {
 
 .selected-study .grow {
   overflow-wrap: anywhere;
+}
+
+/* An overdue return visit in a list: a red bar down the left edge. */
+.list-item-alert {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+/* Return visit page: when to go back */
+.next-visit {
+  border-top: 2px solid var(--text);
+  border-top-left-radius: 4px;
+  border-top-right-radius: 4px;
+}
+
+.next-visit-when {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(1.75rem, 1.4rem + 1.4vw, 2.5rem);
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+  margin: 10px 0 6px;
+  color: var(--text);
+}
+
+.next-visit-overdue {
+  border-top-color: var(--danger);
+  background: linear-gradient(var(--danger-soft), var(--danger-soft)), var(--surface);
+}
+
+.next-visit-overdue .kicker,
+.next-visit-overdue .next-visit-when {
+  color: var(--danger-text);
+}
+
+.next-visit-today,
+.next-visit-soon {
+  border-top-color: var(--warning);
+}
+
+.next-visit-today .next-visit-when,
+.next-visit-soon .next-visit-when {
+  color: var(--warning-text);
 }
 
 /* Student page: where to pick up next time */

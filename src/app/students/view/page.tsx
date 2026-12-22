@@ -3,7 +3,7 @@
 import React, { Suspense, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { MessageCircle, Pencil, Phone, Plus, Trash2 } from 'lucide-react';
+import { ChevronRight, DoorOpen, MessageCircle, Pencil, Phone, Plus, Trash2 } from 'lucide-react';
 import AppShell, { ScreenLoader } from '@/components/shell/AppShell';
 import PageHeader from '@/components/ui/PageHeader';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
@@ -30,9 +30,10 @@ function StudentDetails() {
   const toast = useToast();
   const {
     bibleStudents, studentsLoaded, recordStudy, updateStudySession, deleteStudySession, updateBibleStudent, deleteBibleStudent,
-    reports, isMonthLocked,
+    reports, isMonthLocked, returnVisits,
   } = useApp();
   const student = bibleStudents.find(s => s.id === id);
+  const pastVisit = returnVisits.find(rv => rv.studentId === id);
 
   const [recording, setRecording] = useState(false);
   const [editing, setEditing] = useState<StudySession | null>(null);
@@ -242,6 +243,20 @@ function StudentDetails() {
             )}
           </section>
 
+          {pastVisit && (
+            <Link href={`/return-visits/view?id=${encodeURIComponent(pastVisit.id)}`} className="card card-pad row" style={{ gap: 12 }}>
+              <DoorOpen size={18} className="muted" style={{ flexShrink: 0 }} />
+              <span className="grow">
+                <span className="card-title" style={{ display: 'block' }}>Was a return visit</span>
+                <span className="text-sm muted">
+                  First met {formatDate(pastVisit.metOn, false).replace(/^\w+, /, '')} · {(pastVisit.visits || []).length}{' '}
+                  {(pastVisit.visits || []).length === 1 ? 'visit' : 'visits'}
+                </span>
+              </span>
+              <ChevronRight size={18} className="muted" style={{ flexShrink: 0 }} />
+            </Link>
+          )}
+
           <button type="button" className="btn btn-danger-ghost btn-sm" style={{ alignSelf: 'center' }} onClick={() => setConfirmDeleteStudent(true)}>
             <Trash2 size={15} /> Remove {firstName}
           </button>
@@ -304,7 +319,7 @@ function StudentDetails() {
           title={`Remove ${student.name}?`}
           body={
             <>
-              Their details and study history will be deleted. This can&apos;t be undone.
+              Their details and study history{pastVisit ? ', and their return visit history,' : ''} will be deleted. This can&apos;t be undone.
               {impact ? <Notice tone="warn" className="mt-2">{impact}</Notice> : <span> Reports you&apos;ve already sent keep the numbers you sent.</span>}
             </>
           }

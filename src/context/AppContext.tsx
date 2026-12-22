@@ -16,16 +16,19 @@ import {
   orderBy,
   runTransaction,
   serverTimestamp,
+  writeBatch,
   type Unsubscribe,
 } from "firebase/firestore";
 import type {
   BibleStudent,
   MonthTotals,
   ReportEntry,
+  ReturnVisit,
   SentReport,
   SentVia,
   StudySession,
   UserProfile,
+  Visit,
 } from "@/lib/types";
 import { newSessionId } from "@/lib/study";
 import { dropDeletedStudents } from "@/lib/reportTotals";
@@ -39,12 +42,25 @@ export type {
   StudySession,
   SentReport,
   MonthTotals,
+  ReturnVisit,
+  Visit,
 } from "@/lib/types";
 
 /** What a study session needs before it is saved; ids and timestamps are filled in. */
 export type StudyDraft = Omit<StudySession, "id" | "createdAt" | "reportId"> & { id?: string };
 
 export type LogResult = "created" | "updated" | "locked";
+
+/** The details you fill in for a return visit. */
+export type ReturnVisitFields = Pick<ReturnVisit, "name" | "metOn" | "intervalDays" | "address" | "phoneNumber" | "isWhatsApp" | "notes">;
+
+/** A visit about to be recorded. `intervalDays` is when to go back next; `countInLog` adds it to that day's log. */
+export interface VisitDraft {
+  date: string;
+  notes?: string;
+  intervalDays: number;
+  countInLog: boolean;
+}
 
 interface AppContextType {
   user: UserProfile | null;
@@ -73,6 +89,17 @@ interface AppContextType {
   deleteStudySession: (studentId: string, sessionId: string) => Promise<void>;
   /** Keeps a daily log's study sessions in line with the students selected on it. */
   syncLogSessions: (reportId: string, date: string, drafts: Record<string, StudyDraft | null>) => Promise<void>;
+  returnVisits: ReturnVisit[];
+  returnVisitsLoaded: boolean;
+  addReturnVisit: (fields: ReturnVisitFields) => Promise<string>;
+  updateReturnVisit: (id: string, changes: Partial<ReturnVisitFields>) => Promise<void>;
+  deleteReturnVisit: (id: string) => Promise<void>;
+  /** Records a visit, resets the period from that day and, if asked, adds 1 return visit to that day's log. */
+  recordVisit: (id: string, draft: VisitDraft) => Promise<LogResult | "not-counted">;
+  /** Removes a visit, and takes it off the day's log it was counted on (unless that month was sent). */
+  deleteVisit: (id: string, visitId: string) => Promise<void>;
+  /** Makes a return visit a Bible student. Their return visit record is kept, linked to the student. */
+  convertToStudent: (id: string) => Promise<string>;
   isMonthLocked: (dateStr: string) => boolean;
   markMonthSent: (month: string, totals: MonthTotals, via: SentVia) => Promise<void>;
   reopenMonth: (month: string) => Promise<void>;
@@ -98,6 +125,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [rawReports, setRawReports] = useState<ReportEntry[]>([]);
   const [bibleStudents, setBibleStudents] = useState<BibleStudent[]>([]);
   const [sentReports, setSentReports] = useState<SentReport[]>([]);
+  const [returnVisits, setReturnVisits] = useState<ReturnVisit[]>([]);
+  const [returnVisitsLoaded, setReturnVisitsLoaded] = useState(false);
   const [isInitialized, setIsInitialized] = useState(false);
   const [reportsLoaded, setReportsLoaded] = useState(false);
   const [studentsLoaded, setStudentsLoaded] = useState(false);
@@ -122,6 +151,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const reportsRef = useRef(reports);
   const rawReportsRef = useRef(rawReports);
+  const returnVisitsRef = useRef(returnVisits);
+  returnVisitsRef.current = returnVisits;
   studentsRef.current = bibleStudents;
   reportsRef.current = reports;
   rawReportsRef.current = rawReports;
@@ -138,6 +169,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setRawReports([]);
       setBibleStudents([]);
       setSentReports([]);
+      setReturnVisits([]);
+      setReturnVisitsLoaded(false);
       setReportsLoaded(false);
       setStudentsLoaded(false);
       setStudentsOk(false);
@@ -209,6 +242,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           (err) => {
             console.error("Students listener error:", err);
             setStudentsLoaded(true);
+          },
+        ),
+      );
+
+      // Sorted on the device, so the query needs no extra index.
+      listeners.current.push(
+        onSnapshot(
+          query(collection(db, "return_visits"), where("userId", "==", uid)),
+          (snapshot) => {
+            setReturnVisits(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as ReturnVisit));
+            setReturnVisitsLoaded(true);
+          },
+          (err) => {
+            console.error("Return visits listener error:", err);
+            setReturnVisitsLoaded(true);
           },
         ),
       );
@@ -334,6 +382,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const deleteBibleStudent = async (id: string) => {
     requireUser();
     await deleteDoc(doc(db, "bible_students", id));
+    // Their return visit record goes with them.
+    await Promise.all(
+      returnVisitsRef.current.filter((rv) => rv.studentId === id).map((rv) => deleteDoc(doc(db, "return_visits", rv.id))),
+    );
     await Promise.all(
       rawReportsRef.current
         .filter((r) => r.studentStudyCounts && id in r.studentStudyCounts && !isMonthLocked(r.date))
@@ -452,6 +504,102 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     );
   };
 
+  // ── Return visits ─────────────────────────────────────────────────────────
+
+  /** Firestore rejects undefined values, so optional fields left empty are dropped. */
+  const withoutUndefined = <T extends object>(value: T) =>
+    Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T;
+
+  const addReturnVisit = async (fields: ReturnVisitFields) => {
+    const u = requireUser();
+    const ref = await addDoc(collection(db, "return_visits"), {
+      ...withoutUndefined(fields),
+      visits: [],
+      userId: u.uid,
+      createdAt: serverTimestamp(),
+    });
+    return ref.id;
+  };
+
+  const updateReturnVisit = async (id: string, changes: Partial<ReturnVisitFields>) => {
+    requireUser();
+    await updateDoc(doc(db, "return_visits", id), withoutUndefined(changes));
+  };
+
+  const deleteReturnVisit = async (id: string) => {
+    requireUser();
+    await deleteDoc(doc(db, "return_visits", id));
+  };
+
+  const visitsOf = (id: string) => returnVisitsRef.current.find((rv) => rv.id === id)?.visits || [];
+
+  const writeVisits = (id: string, visits: Visit[], extra: Partial<ReturnVisitFields> = {}) =>
+    updateDoc(doc(db, "return_visits", id), { ...extra, visits: visits.map((v) => withoutUndefined(v)) });
+
+  /** Adds 1 return visit to the daily log for `date`, creating the log if there isn't one. */
+  const addReturnVisitToLog = async (date: string): Promise<{ result: LogResult; reportId?: string }> => {
+    if (isMonthLocked(date)) return { result: "locked" };
+    const log = reportsRef.current.find((r) => r.date === date);
+    if (log) {
+      await writeLog(log.id, { returnVisits: (Number(log.returnVisits) || 0) + 1, attendance: true, attendanceCount: 1 });
+      return { result: "updated", reportId: log.id };
+    }
+    const created = await addReport({
+      date,
+      attendance: true,
+      attendanceCount: 1,
+      hours: 0,
+      returnVisits: 1,
+      bibleStudies: 0,
+      publications: 0,
+    });
+    return { result: "created", reportId: created.id };
+  };
+
+  const recordVisit = async (id: string, draft: VisitDraft) => {
+    requireUser();
+    let result: LogResult | "not-counted" = "not-counted";
+    let reportId: string | undefined;
+    if (draft.countInLog) ({ result, reportId } = await addReturnVisitToLog(draft.date));
+    const visit: Visit = { id: newSessionId(), date: draft.date, notes: draft.notes?.trim() || undefined, reportId, createdAt: Date.now() };
+    await writeVisits(id, [...visitsOf(id), visit], { intervalDays: draft.intervalDays });
+    return result;
+  };
+
+  const deleteVisit = async (id: string, visitId: string) => {
+    requireUser();
+    const all = visitsOf(id);
+    const target = all.find((v) => v.id === visitId);
+    await writeVisits(id, all.filter((v) => v.id !== visitId));
+    const log = target?.reportId ? reportsRef.current.find((r) => r.id === target.reportId) : undefined;
+    if (log && !isMonthLocked(log.date)) {
+      await writeLog(log.id, { returnVisits: Math.max(0, (Number(log.returnVisits) || 0) - 1) });
+    }
+  };
+
+  const convertToStudent = async (id: string) => {
+    const u = requireUser();
+    const rv = returnVisitsRef.current.find((r) => r.id === id);
+    if (!rv) throw new Error("That return visit couldn't be found.");
+    const studentRef = doc(collection(db, "bible_students"));
+    const batch = writeBatch(db);
+    batch.set(
+      studentRef,
+      withoutUndefined({
+        name: rv.name,
+        phoneNumber: rv.phoneNumber || undefined,
+        isWhatsApp: rv.phoneNumber ? !!rv.isWhatsApp : undefined,
+        meetingDays: [],
+        sessions: [],
+        userId: u.uid,
+        createdAt: serverTimestamp(),
+      }),
+    );
+    batch.update(doc(db, "return_visits", id), { studentId: studentRef.id });
+    await batch.commit();
+    return studentRef.id;
+  };
+
   // ── Monthly reports ───────────────────────────────────────────────────────
 
   const markMonthSent = async (month: string, totals: MonthTotals, via: SentVia) => {
@@ -500,6 +648,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updateStudySession,
         deleteStudySession,
         syncLogSessions,
+        returnVisits,
+        returnVisitsLoaded,
+        addReturnVisit,
+        updateReturnVisit,
+        deleteReturnVisit,
+        recordVisit,
+        deleteVisit,
+        convertToStudent,
         isMonthLocked,
         markMonthSent,
         reopenMonth,

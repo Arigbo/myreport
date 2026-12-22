@@ -55,6 +55,24 @@ rules_version = '2';
 //   - sessions: list of study maps (optional, <= 1000 items). Rules can't loop over list
 //       items, so only the count is checked; the 1 MiB document limit caps the rest.
 //
+// Collection: return_visits (people being called back on, not yet Bible students)
+// Document ID: auto
+// Fields:
+//   - userId: string (required, immutable) - the owner's UID
+//   - name: string (required, 1..200 chars)
+//   - metOn: string "YYYY-MM-DD" (required) - the day you first met them
+//   - intervalDays: integer 1..365 (required) - days between visits
+//   - createdAt: timestamp (required on create, immutable) - server time
+//   - address: string (optional, <= 300 chars)
+//   - phoneNumber: string (optional, <= 40 chars)
+//   - isWhatsApp: bool (optional)
+//   - notes: string (optional, <= 2000 chars)
+//   - visits: list of visit maps (optional, <= 500 items). Only the count is checked,
+//       as for study sessions.
+//   - studentId: string (optional, set when they become a Bible student). Can't be set
+//       on create, and must name a Bible student the same user owns once the write is done
+//       (the student is created in the same batch).
+//
 // Collection: sent_reports (a month marked as sent)
 // Document ID: "{uid}_{YYYY-MM}". Documents from older versions use "{YYYY-MM}" alone;
 //   those can still be read and deleted by their owner, but not written.
@@ -208,6 +226,20 @@ service cloud.firestore {
         (!('sessions' in changed) || (data.sessions is list && data.sessions.size() <= 1000));
     }
 
+    function isValidReturnVisit(data) {
+      let changed = changedKeys();
+      return isNonEmptyStringUpTo(data.name, 200) &&
+        isDayString(data.metOn) &&
+        data.intervalDays is int && data.intervalDays >= 1 && data.intervalDays <= 365 &&
+        (!('address' in changed) || isStringUpTo(data.address, 300)) &&
+        (!('phoneNumber' in changed) || isStringUpTo(data.phoneNumber, 40)) &&
+        (!('isWhatsApp' in changed) || data.isWhatsApp is bool) &&
+        (!('notes' in changed) || isStringUpTo(data.notes, 2000)) &&
+        (!('visits' in changed) || (data.visits is list && data.visits.size() <= 500)) &&
+        (!('studentId' in changed) || (isNonEmptyStringUpTo(data.studentId, 128) &&
+          getAfter(/databases/$(database)/documents/bible_students/$(data.studentId)).data.userId == request.auth.uid));
+    }
+
     function isValidSentReport(data, docId) {
       return hasOnlyAllowedFields(['userId', 'month', 'totals', 'overseerEmail', 'sentVia', 'status', 'sentAt']) &&
         hasRequiredFields(['userId', 'month', 'totals', 'sentVia', 'status', 'sentAt']) &&
@@ -273,6 +305,24 @@ service cloud.firestore {
         uidNotModified() &&
         changesOnly(['name', 'meetingDays', 'phoneNumber', 'isWhatsApp', 'sessions']) &&
         isValidStudent(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    // Return visits and their visit history. Queried with where('userId', '==', uid).
+    match /return_visits/{visitId} {
+      allow read: if isDocOwner();
+      allow create: if isAuthenticated() &&
+        uidUnchanged() &&
+        hasOnlyAllowedFields(['userId', 'name', 'metOn', 'intervalDays', 'createdAt', 'address', 'phoneNumber',
+                              'isWhatsApp', 'notes', 'visits']) &&
+        hasRequiredFields(['userId', 'name', 'metOn', 'intervalDays', 'createdAt']) &&
+        request.resource.data.createdAt == request.time &&
+        isValidReturnVisit(request.resource.data);
+      allow update: if isDocOwner() &&
+        uidNotModified() &&
+        changesOnly(['name', 'metOn', 'intervalDays', 'address', 'phoneNumber', 'isWhatsApp', 'notes', 'visits',
+                     'studentId']) &&
+        isValidReturnVisit(request.resource.data);
       allow delete: if isDocOwner();
     }
 

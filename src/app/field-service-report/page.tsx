@@ -10,9 +10,10 @@ import MonthSwitcher from '@/components/ui/MonthSwitcher';
 import Notice from '@/components/ui/Notice';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import EmptyState, { SkeletonList } from '@/components/ui/EmptyState';
+import HourTarget from '@/components/ui/HourTarget';
 import { useToast } from '@/components/ui/Toast';
 import { useApp } from '@/context/AppContext';
-import { isPioneerRole, logsForMonth, summarizeMonth } from '@/lib/reportTotals';
+import { isPioneerRole, logsForMonth, monthlyHourTarget, summarizeMonth } from '@/lib/reportTotals';
 import { downloadReportPdf } from '@/lib/reportShare';
 import { currentMonthStr, formatDate, monthLabel } from '@/lib/dates';
 import { formatRange } from '@/lib/study';
@@ -39,6 +40,7 @@ function ReportsContent() {
   const [error, setError] = useState('');
 
   const pioneer = isPioneerRole(user?.role);
+  const hourTarget = monthlyHourTarget(user?.role);
   const isPastMonth = selectedMonth < thisMonth;
   const summary = useMemo(() => summarizeMonth(selectedMonth, reports, sentReports), [selectedMonth, reports, sentReports]);
   const logs = useMemo(() => logsForMonth(reports, selectedMonth).sort((a, b) => b.date.localeCompare(a.date)), [reports, selectedMonth]);
@@ -118,6 +120,10 @@ function ReportsContent() {
               </div>
             ))}
           </div>
+
+          {hourTarget && summary.source !== 'none' && (
+            <HourTarget hours={totals.hours} target={hourTarget} month={selectedMonth} className="mt-2" />
+          )}
 
           <div className="mt-3">
             {sent ? (

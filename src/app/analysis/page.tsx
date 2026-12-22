@@ -3,14 +3,15 @@
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { FileDown, FileSpreadsheet, Send } from 'lucide-react';
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import AppShell from '@/components/shell/AppShell';
 import PageHeader from '@/components/ui/PageHeader';
 import MonthSwitcher from '@/components/ui/MonthSwitcher';
 import Notice from '@/components/ui/Notice';
 import EmptyState from '@/components/ui/EmptyState';
+import HourTarget from '@/components/ui/HourTarget';
 import { useApp } from '@/context/AppContext';
-import { isPioneerRole, logsForMonth, summarizeMonth } from '@/lib/reportTotals';
+import { isPioneerRole, logsForMonth, monthlyHourTarget, summarizeMonth } from '@/lib/reportTotals';
 import { downloadHistoryCsv, downloadReportPdf } from '@/lib/reportShare';
 import { addMonths, currentMonthStr, monthLabel, monthShort, monthsEndingAt } from '@/lib/dates';
 import { studiesOnLog } from '@/lib/logMetrics';
@@ -39,6 +40,7 @@ function Insights() {
   const [month, setMonth] = useState(currentMonthStr());
   const [error, setError] = useState('');
   const pioneer = isPioneerRole(user?.role);
+  const hourTarget = monthlyHourTarget(user?.role);
   const isPast = month < currentMonthStr();
   const prevMonth = addMonths(month, -1);
 
@@ -170,6 +172,15 @@ function Insights() {
                     <YAxis axisLine={false} tickLine={false} tick={axisTick} allowDecimals={false} width={36} />
                     <Tooltip contentStyle={tooltipStyle} cursor={{ stroke: 'var(--border-strong)' }} />
                     <Legend verticalAlign="top" align="right" iconType="circle" wrapperStyle={{ fontSize: 12, paddingBottom: 8 }} />
+                    {pioneer && hourTarget && (
+                      <ReferenceLine
+                        y={hourTarget}
+                        ifOverflow="extendDomain"
+                        stroke="var(--chart-axis)"
+                        strokeDasharray="4 4"
+                        label={{ value: `${hourTarget} h target`, position: 'insideTopLeft', fill: 'var(--chart-axis)', fontSize: 11 }}
+                      />
+                    )}
                     {pioneer ? (
                       <Area type="monotone" name="Hours" dataKey="hours" stroke="var(--chart-1)" strokeWidth={2.5} fill="var(--chart-1)" fillOpacity={0.1} />
                     ) : (
@@ -201,6 +212,9 @@ function Insights() {
                         ? 'Not sent yet. Review it and send it to your overseer.'
                         : 'In progress. Send it once the month ends.'}
                 </p>
+                {hourTarget && summary.source !== 'none' && (
+                  <HourTarget hours={totals.hours} target={hourTarget} month={month} className="mt-2" />
+                )}
                 {!sent && summary.source !== 'none' && (
                   <Link href={`/new-report/preview?month=${month}`} className={`btn btn-sm mt-2 ${isPast ? 'btn-primary' : 'btn-secondary'}`}>
                     <Send size={15} /> {isPast ? 'Review & send' : 'Preview report'}

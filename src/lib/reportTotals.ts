@@ -1,4 +1,4 @@
-import type { MonthTotals, ReportEntry, SentReport } from './types';
+import type { MonthTotals, ReportEntry, Role, SentReport } from './types';
 
 export const emptyTotals = (): MonthTotals => ({
   hours: 0,
@@ -60,6 +60,17 @@ export function summarizeMonth(month: string, reports: ReportEntry[], sentReport
 }
 
 export const isPioneerRole = (role?: string) => !!role && role !== 'baptised';
+
+/**
+ * The hours each kind of pioneer is asked to reach in a month. Publishers don't report hours, and special
+ * pioneers have no target here yet, so neither gets one. Change a number here and every page follows.
+ */
+export const MONTHLY_HOUR_TARGETS: Partial<Record<Role, number>> = {
+  regular: 50,
+  auxiliary: 20,
+};
+
+export const monthlyHourTarget = (role?: Role): number | undefined => (role ? MONTHLY_HOUR_TARGETS[role] : undefined);
 
 /**
  * Leaves students who have been deleted out of a log's student counts.

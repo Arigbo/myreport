@@ -2,24 +2,35 @@
 
 import React, { useMemo } from 'react';
 import Link from 'next/link';
-import { ArrowRight, Check, ChevronRight, Pencil, Plus, Send, UserCog } from 'lucide-react';
+import { AlarmClock, ArrowRight, Check, ChevronRight, Pencil, Plus, Send, UserCog } from 'lucide-react';
 import AppShell, { initials } from '@/components/shell/AppShell';
 import PageHeader from '@/components/ui/PageHeader';
 import Notice from '@/components/ui/Notice';
 import EmptyState, { SkeletonList } from '@/components/ui/EmptyState';
+import HourTarget from '@/components/ui/HourTarget';
+import DueStatus from '@/components/DueStatus';
 import { useApp } from '@/context/AppContext';
-import { isPioneerRole, summarizeMonth } from '@/lib/reportTotals';
+import { isPioneerRole, monthlyHourTarget, summarizeMonth } from '@/lib/reportTotals';
 import { addMonths, currentMonthStr, formatDate, monthLabel, todayStr } from '@/lib/dates';
 import { formatRange, latestSession } from '@/lib/study';
 import { logMetrics } from '@/lib/logMetrics';
+import { activeReturnVisits, byUrgency, dueStatus } from '@/lib/returnVisits';
 
 function greeting() {
   const h = new Date().getHours();
   return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
 }
 
+/** "Ada", "Ada and Musa", "Ada, Musa and 2 others". */
+function namesList(names: string[]) {
+  const first = names.map(n => n.trim().split(/\s+/)[0]);
+  if (first.length <= 2) return first.join(' and ');
+  if (first.length === 3) return `${first[0]}, ${first[1]} and ${first[2]}`;
+  return `${first[0]}, ${first[1]} and ${first.length - 2} others`;
+}
+
 function Dashboard() {
-  const { user, reports, sentReports, bibleStudents, reportsLoaded } = useApp();
+  const { user, reports, sentReports, bibleStudents, reportsLoaded, returnVisits } = useApp();
 
   const currentMonth = currentMonthStr();
   const lastMonth = addMonths(currentMonth, -1);
@@ -27,6 +38,7 @@ function Dashboard() {
   const now = new Date();
   const weekday = now.toLocaleDateString('en-US', { weekday: 'long' });
   const pioneer = isPioneerRole(user?.role);
+  const hourTarget = monthlyHourTarget(user?.role);
 
   const { totals, sent } = useMemo(() => summarizeMonth(currentMonth, reports, sentReports), [currentMonth, reports, sentReports]);
   const last = useMemo(() => summarizeMonth(lastMonth, reports, sentReports), [lastMonth, reports, sentReports]);
@@ -47,6 +59,13 @@ function Dashboard() {
         .slice(0, 4),
     [bibleStudents],
   );
+  const visits = useMemo(
+    () => activeReturnVisits(returnVisits).sort(byUrgency).map(rv => ({ rv, status: dueStatus(rv) })),
+    [returnVisits],
+  );
+  const overdueVisits = visits.filter(v => v.status.kind === 'overdue');
+  const dueVisits = visits.filter(v => v.status.kind !== 'later');
+  const nextVisit = visits.find(v => v.status.kind === 'later');
   const hasOverseerContact = !!(user?.overseerEmail || user?.overseerPhone);
   const wrapSeason = now.getMonth() === 11 || now.getMonth() === 0;
   const wrapYear = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
@@ -78,6 +97,25 @@ function Dashboard() {
       />
 
       <div className="stack">
+        {overdueVisits.length > 0 && (
+          <Notice
+            tone="error"
+            inline
+            icon={<AlarmClock size={18} />}
+            title={`${overdueVisits.length} return ${overdueVisits.length === 1 ? 'visit is' : 'visits are'} overdue`}
+            actions={
+              <Link
+                href={overdueVisits.length === 1 ? `/return-visits/view?id=${encodeURIComponent(overdueVisits[0].rv.id)}` : '/return-visits'}
+                className="btn btn-secondary btn-sm"
+              >
+                {overdueVisits.length === 1 ? 'Open' : 'See them'}
+              </Link>
+            }
+          >
+            {namesList(overdueVisits.map(v => v.rv.name))} {overdueVisits.length === 1 ? 'is' : 'are'} past the time you set to go back.
+          </Notice>
+        )}
+
         {lastMonthUnsent && (
           <Notice
             tone="brand"
@@ -123,6 +161,7 @@ function Dashboard() {
             <strong>{lead.value}</strong>
             <span>{lead.unit}</span>
           </p>
+          {hourTarget && <HourTarget hours={totals.hours} target={hourTarget} month={currentMonth} />}
 
           <div className="figures">
             {figures.map(f => (
@@ -219,7 +258,47 @@ function Dashboard() {
             </div>
           </section>
 
-          <aside className="stack" aria-label="Bible studies">
+          <aside className="stack" aria-label="Return visits and Bible studies">
+            {visits.length > 0 && (
+              <section>
+                <h2 className="section-title">
+                  Return visits due
+                  <Link href="/return-visits" className="section-link">
+                    All <ChevronRight size={15} />
+                  </Link>
+                </h2>
+                <div className="card card-flush">
+                  {dueVisits.length === 0 ? (
+                    <p className="empty-state">
+                      Nothing due in the next two days.
+                      {nextVisit && (
+                        <>
+                          {' '}Next is {nextVisit.rv.name}, {formatDate(nextVisit.status.due, false)}.
+                        </>
+                      )}
+                    </p>
+                  ) : (
+                    <ul className="list">
+                      {dueVisits.slice(0, 5).map(({ rv, status }) => (
+                        <li key={rv.id}>
+                          <Link
+                            href={`/return-visits/view?id=${encodeURIComponent(rv.id)}`}
+                            className={`list-item${status.kind === 'overdue' ? ' list-item-alert' : ''}`}
+                          >
+                            <span className="list-item-body">
+                              <span className="list-item-title" style={{ display: 'block' }}>{rv.name}</span>
+                              <DueStatus status={status} className="mt-1" />
+                            </span>
+                            <ChevronRight size={18} className="muted" />
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </section>
+            )}
+
             {studiesToday.length > 0 && (
               <section>
                 <h2 className="section-title">Studies on {weekday}s</h2>

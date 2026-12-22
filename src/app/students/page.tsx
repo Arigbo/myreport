@@ -4,6 +4,7 @@ import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { ChevronRight, MessageCircle, Phone, Search, UserPlus } from 'lucide-react';
 import AppShell, { initials } from '@/components/shell/AppShell';
+import PeopleSwitch from '@/components/shell/PeopleSwitch';
 import PageHeader from '@/components/ui/PageHeader';
 import EmptyState, { SkeletonList } from '@/components/ui/EmptyState';
 import { useToast } from '@/components/ui/Toast';
@@ -11,11 +12,13 @@ import StudentFormModal from '@/components/StudentFormModal';
 import { useApp } from '@/context/AppContext';
 import { formatRange, latestSession } from '@/lib/study';
 import { currentMonthStr, formatDate, todayStr } from '@/lib/dates';
+import { activeReturnVisits, dueStatus } from '@/lib/returnVisits';
 
 type Sort = 'recent' | 'name';
 
 function Students() {
-  const { bibleStudents, studentsLoaded, addBibleStudent } = useApp();
+  const { bibleStudents, studentsLoaded, addBibleStudent, returnVisits } = useApp();
+  const overdue = activeReturnVisits(returnVisits).filter(rv => dueStatus(rv).kind === 'overdue').length;
   const toast = useToast();
   const [isAdding, setIsAdding] = useState(false);
   const [search, setSearch] = useState('');
@@ -41,6 +44,7 @@ function Students() {
 
   return (
     <div className="page" style={{ maxWidth: 960 }}>
+      <PeopleSwitch current="students" overdue={overdue} />
       <PageHeader
         title="Bible students"
         subtitle="What you studied with each student, and where to pick up next time."
